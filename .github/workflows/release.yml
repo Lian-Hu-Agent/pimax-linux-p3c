@@ -5,8 +5,13 @@
 # everything that changed since the previous release. Nothing is developed here, so the only event
 # worth reacting to is a release tag.
 #
-# The notes are the annotated tag's own message (written when the tag was created in Gitea), so the
-# release description is authored once, in the private repository, and travels with the tag.
+# The project targets Arch Linux and its derivatives (CachyOS is what it is developed on), so the
+# build runs in an Arch container and the artifact is a real pacman package. There is deliberately no
+# "portable tarball": a driver built against someone else's glibc and library versions is a support
+# burden, and `makepkg` on the user's machine is the supported way to get one that matches.
+#
+# The release notes are the annotated tag's own message (written when the tag was created in Gitea),
+# so the release description is authored once, in the private repository, and travels with the tag.
 name: release
 
 on:
@@ -15,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to build (for example v0.2.1)
+        description: Release tag to build (for example v0.2.2)
         required: true
 
 permissions:
@@ -27,97 +32,154 @@ concurrency:
 
 env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  # makepkg refuses to run as root, and the container starts as root.
+  BUILDER: builder
 
 jobs:
   gate:
     name: Release gate (build, self-test, links, identifiers)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
     steps:
-      - uses: actions/checkout@v4
+      # git is not part of Arch's base-devel, and actions/checkout needs it before it can do anything:
+      # without it the action falls back to downloading through the REST API, which cannot fetch
+      # submodules ("Input 'submodules' not supported when falling back to download using the GitHub
+      # REST API"). It also has to come first, so the whole container is brought up to date here.
+      - name: Install git (the checkout action needs it)
+        run: pacman -Syu --noconfirm --needed git
+
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           submodules: recursive
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config git python3 \
-            libpipewire-0.3-dev qt6-base-dev librsvg2-dev libgl1-mesa-dev
+          pacman -Syu --noconfirm --needed \
+            cmake gcc clang pkgconf python git \
+            pipewire qt6-base librsvg libglvnd rsync
 
       # The gate is the same script a local release runs: two compilers, the self-test, the markdown
       # links and the hardware-identifier scan. The identifier scan matters more here than anywhere
-      # else - this is the tree that gets published.
+      # else - this is the tree that gets published. CachyOS builds with -march=x86-64-v3, so the gate
+      # does too: a build that only works at baseline x86-64 is a build that fails for the target
+      # distribution (and the state-region self-test once did exactly that).
       - name: Run the release gate
+        env:
+          CFLAGS: -O2 -pipe -march=x86-64-v3
+          CXXFLAGS: -O2 -pipe -march=x86-64-v3
         run: ./scripts/check.sh --no-static
 
   build:
-    name: Build the release binaries
-    runs-on: ubuntu-22.04
+    name: Build the pacman package
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
     steps:
-      - uses: actions/checkout@v4
+      # git is not part of Arch's base-devel, and actions/checkout needs it before it can do anything:
+      # without it the action falls back to downloading through the REST API, which cannot fetch
+      # submodules ("Input 'submodules' not supported when falling back to download using the GitHub
+      # REST API"). It also has to come first, so the whole container is brought up to date here.
+      - name: Install git (the checkout action needs it)
+        run: pacman -Syu --noconfirm --needed git
+
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           submodules: recursive
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config git \
-            libpipewire-0.3-dev qt6-base-dev librsvg2-dev libgl1-mesa-dev
+          pacman -Syu --noconfirm --needed \
+            cmake gcc make pkgconf git \
+            pipewire qt6-base librsvg libglvnd
 
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
-
-      - name: Build
-        run: cmake --build build --target dist --parallel "$(nproc)"
-
-      - name: Self-test
-        run: ./build/pimax-probe selftest
-
-      # The tarball is laid out so the repository's own installer works on it without a compiler:
-      # `./scripts/install.sh --no-build` reads build/pimax, build/pimax-probe and build/pimax-control,
-      # which is exactly what is staged here.
-      - name: Package
+      # The package name and the tag must agree: a v0.2.3 tag built with pkgver=0.2.2 produces a file
+      # nobody can tell apart from the previous release, and the mistake is invisible until an upgrade.
+      - name: Check the versions agree
         run: |
           set -euo pipefail
           version="${TAG#v}"
-          name="pimax-linux-${version}-linux-x86_64"
-          stage="stage/${name}"
-          mkdir -p "$stage/build" "$stage/scripts" "$stage/docs"
+          pkgver="$(sed -n 's/^pkgver=//p' packaging/aur/PKGBUILD)"
+          project="$(sed -n 's/^project(pimax_linux VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
+          printf 'tag=%s pkgver=%s CMakeLists=%s\n' "$version" "$pkgver" "$project"
+          [[ "$version" == "$pkgver" ]] || {
+            echo "::error::packaging/aur/PKGBUILD says pkgver=$pkgver but the tag is v$version"; exit 1; }
+          [[ "$version" == "$project" ]] || {
+            echo "::error::CMakeLists.txt says VERSION $project but the tag is v$version"; exit 1; }
 
-          cp -a build/pimax "$stage/build/pimax"
-          cp build/pimax-probe "$stage/build/pimax-probe"
-          if [[ -f build/pimax-control ]]; then cp build/pimax-control "$stage/build/pimax-control"; fi
+      # makepkg builds from the sources it fetches, not from this checkout: the PKGBUILD points at the
+      # public tag, so what is packaged is exactly what a user gets from the AUR. Running it also
+      # proves the tag is fetchable and the submodule sources resolve.
+      # Where the package lands is pinned rather than assumed: makepkg writes into its working
+      # directory unless PKGDEST says otherwise, and a build that reported success while leaving the
+      # file somewhere else is exactly the kind of thing that only shows up on the runner.
+      - name: makepkg
+        run: |
+          set -euo pipefail
+          useradd -m "$BUILDER"
+          chown -R "$BUILDER" .
+          out="$PWD/packaging/aur/out"
+          mkdir -p "$out"
+          chown "$BUILDER" "$out"
+          log="$RUNNER_TEMP/makepkg.log"
+          status=0
+          su "$BUILDER" -c "cd '$PWD/packaging/aur' && PKGDEST='$out' makepkg -f --noconfirm" 2>&1 \
+            | tee "$log" || status=$?
+          if (( status != 0 )); then
+            echo "::error::makepkg exited $status"
+            tail -5 "$log" | sed 's/^/::error::/' || true
+            exit "$status"
+          fi
+          ls -l "$out"
+          if ! compgen -G "$out/*.pkg.tar.zst" >/dev/null; then
+            echo "::error::makepkg exited 0 but left no package in $out"
+            ls -la "$PWD/packaging/aur" | sed 's/^/::error::/' || true
+            tail -5 "$log" | sed 's/^/::error::/' || true
+            exit 1
+          fi
 
-          # The installer (and the systemd units it installs) live here.
-          cp scripts/install.sh scripts/pimax-apps.sh scripts/99-pimax.rules \
-             scripts/99-pimax-edid.rules scripts/99-pimax-tobii.rules \
-             scripts/99-pimax-nvidia.conf scripts/pimax-edid-fix.service \
-             scripts/pimax-shutdown.service "$stage/scripts/"
-          chmod +x "$stage/scripts/install.sh" "$stage/scripts/pimax-apps.sh"
-          cp -a docs/. "$stage/docs/"
-          cp README.md LICENSE CHANGELOG.md "$stage/"
+      # The ::error:: lines are annotations, which are readable through the API without the job log.
+      - name: Checksums and listing
+        run: |
+          set -euo pipefail
+          cd packaging/aur
+          shopt -s nullglob
+          zst=(out/*.pkg.tar.zst)
+          if (( ${#zst[@]} == 0 )); then
+            echo "::error::no package in $(pwd)/out"
+            ls -la out 2>/dev/null | sed 's/^/::error::/' || true
+            ls -la . | sed 's/^/::error::/' || true
+            exit 1
+          fi
+          echo "package: $(stat -c '%s bytes, %n' "${zst[0]}")"
+          # Inside out/, so the uploaded artifact is flat: upload-artifact keeps the least common
+          # ancestor, and a nested directory made `gh release create ... dist/*` try to upload it.
+          # Bare file names, because the asset is downloaded flat: a "out/..." path in here fails
+          # `sha256sum -c SHA256SUMS` for every user who follows the instructions.
+          ( cd out && sha256sum -- *.pkg.tar.zst > SHA256SUMS ) \
+            || { echo "::error::sha256sum failed on ${zst[*]}"; exit 1; }
+          cat out/SHA256SUMS
+          # Each command reports its own failure: a bare "exit code 1" from this step told us nothing
+          # about which of the three it was.
+          # One file per invocation: `-f a b` makes bsdtar read b as a member name, which is how a
+          # second package (the -debug split) failed this step with nothing but "exit code 1".
+          listing="$RUNNER_TEMP/package-listing.txt"
+          : > "$listing"
+          for f in "${zst[@]}"; do
+            if command -v bsdtar >/dev/null; then
+              bsdtar -tvf "$f" >> "$listing" || { echo "::error::bsdtar cannot read $f"; exit 1; }
+            else
+              tar -tvf "$f" >> "$listing" || { echo "::error::tar cannot read $f"; exit 1; }
+            fi
+          done
+          head -5 "$listing"
+          echo "entries: $(wc -l < "$listing")"
 
-          {
-            printf 'Pimax Crystal on Linux %s - prebuilt binaries\n' "$version"
-            printf '=======================================================\n\n'
-            printf '   ./scripts/install.sh --no-build\n\n'
-            printf 'Nothing is compiled: the driver, the probe and the control panel in build/ are the\n'
-            printf 'release binaries. Everything else is documented in README.md and docs/.\n'
-          } > "$stage/INSTALL.txt"
-
-          mkdir -p dist
-          tar -C stage -cJf "dist/${name}.tar.xz" "$name"
-          ( cd dist && sha256sum "${name}.tar.xz" > "${name}.tar.xz.sha256" )
-          ls -l dist
-
-      - name: Upload the tarball
+      - name: Upload the package
         uses: actions/upload-artifact@v4
         with:
-          name: release-binaries
-          path: dist/*
+          name: arch-package
+          path: packaging/aur/out/*
           if-no-files-found: error
 
   release:
@@ -125,14 +187,14 @@ jobs:
     needs: [gate, build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - name: Download the tarball
+      - name: Download the package
         uses: actions/download-artifact@v4
         with:
-          name: release-binaries
+          name: arch-package
           path: dist
 
       - name: Extract the release notes from the tag
@@ -146,14 +208,24 @@ jobs:
             # A lightweight tag (or a dispatch without one): fall back to the changelog section.
             version="${TAG#v}"
             awk -v v="$version" '
-              $0 ~ "^## " && index($0, v) { found = 1; next }
               found && /^## / { exit }
+              $0 ~ "^## " && index($0, v) { found = 1 }
               found { print }
             ' CHANGELOG.md > notes.md
           fi
           if [[ ! -s notes.md ]]; then
             printf 'Release %s.\n' "${TAG#v}" > notes.md
           fi
+          # How to install it: the package is the whole artifact, and the CI log is not the place a
+          # user looks for that.
+          {
+            printf '\n---\n\n'
+            printf '### Install (Arch Linux / CachyOS)\n\n'
+            printf '    sudo pacman -U pimax-linux-*.pkg.tar.zst\n'
+            printf '    pimax-linux-steamvr        # link the driver into SteamVR, register the overlay\n\n'
+            printf 'The package is built in an Arch container from the tag, with `makepkg`. Building it yourself is\n'
+            printf 'equally supported: `packaging/aur/PKGBUILD` in this tree is the same recipe.\n'
+          } >> notes.md
           echo "--- notes ---"
           cat notes.md
 

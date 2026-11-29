@@ -8,7 +8,7 @@
 # licence, and the author asks to be contacted before commercial distribution - a separate commercial
 # licence is available if you need written consent.
 cmake_minimum_required(VERSION 3.16)
-project(pimax_linux VERSION 0.2.1 LANGUAGES CXX)
+project(pimax_linux VERSION 0.2.2 LANGUAGES CXX)
 
 # One version source: the manifest and both apps read this.
 add_compile_definitions(PIMAX_VERSION="${PROJECT_VERSION}")
@@ -128,7 +128,9 @@ target_link_libraries(probe_distort PRIVATE pimax_core)
 # Card art comes from resources/guide/*.svg when librsvg is available, so the artwork can be edited
 # without touching code; the built-in art stays as a fallback.
 # ---------------------------------------------------------------------------------------------
-set(OPENVR_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../openvr/lib/linux64" CACHE PATH
+# Valve ships the prebuilt client library in the SDK submodule; Pimax Control links it and is installed
+# beside it (RUNPATH $ORIGIN), so no system-wide libopenvr_api is needed or shipped.
+set(OPENVR_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/openvr/lib/linux64" CACHE PATH
     "Directory holding libopenvr_api.so")
 
 find_package(PkgConfig QUIET)

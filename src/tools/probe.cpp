@@ -36,6 +36,7 @@
 #include <csignal>
 #include <cstdio>
 #include <filesystem>
+#include <memory>
 #include <cstring>
 #include <dirent.h>
 #include <unistd.h>
@@ -723,37 +724,35 @@ int cmdSelftest(const std::string &configPath) {
     // written. The writer used to fill the slot the *previous* sequence named, so every read was one publish
     // behind and the first read saw an empty slot.
     {
-        void *mem = ::operator new(sizeof(pimax::shm::Header));
-        auto *h = new (mem) pimax::shm::Header();
+        // Over-aligned allocation, not ::operator new: Header puts its atomics on their own cache lines
+        // with alignas(64), and a compiler that knows that emits aligned vector stores for the members
+        // after them. With -march=x86-64-v3 those fault on a 16-byte-aligned allocation - which is
+        // exactly what a CachyOS rebuild did (SIGSEGV in Header::Header). make_unique honours alignof.
+        auto h = std::make_unique<pimax::shm::Header>();
         bool ok = true;
         for (int i = 1; i <= 8 && ok; ++i) {
             pimax::shm::State in{};
             in.valid = 1;
             in.ipdMm = 60.0 + i;
-            pimax::shm::publish(h, in);
+            pimax::shm::publish(h.get(), in);
             pimax::shm::State out{};
-            ok = pimax::shm::read(h, out) && out.generation == static_cast<uint64_t>(i) &&
+            ok = pimax::shm::read(h.get(), out) && out.generation == static_cast<uint64_t>(i) &&
                  std::abs(out.ipdMm - (60.0 + i)) < 1e-9 && out.valid == 1;
         }
-        h->~Header();
-        ::operator delete(mem);
         check(ok, "state region: a publish is readable at once, with its own generation", ok ? 0 : 1, 0);
     }
 
     // A layout change on one side must fail with a diagnosis, not with "no state": the driver and the apps are
     // built from the same header, so the realistic cause is a stale binary, and the message has to say so.
     {
-        void *mem = ::operator new(sizeof(pimax::shm::Header));
-        auto *h = new (mem) pimax::shm::Header();
+        auto h = std::make_unique<pimax::shm::Header>();
         pimax::shm::State probe{};
-        const bool sameOk = pimax::shm::read(h, probe) == false;   // nothing published yet
+        const bool sameOk = pimax::shm::read(h.get(), probe) == false;   // nothing published yet
         h->version = pimax::shm::kVersion + 1;
-        const bool differentRejected = pimax::shm::read(h, probe) == false;
+        const bool differentRejected = pimax::shm::read(h.get(), probe) == false;
         h->version = pimax::shm::kVersion;
         h->bytes = sizeof(pimax::shm::Header) - 8;
-        const bool shortRejected = pimax::shm::read(h, probe) == false;
-        h->~Header();
-        ::operator delete(mem);
+        const bool shortRejected = pimax::shm::read(h.get(), probe) == false;
         check(sameOk && differentRejected && shortRejected,
               "state region: a different layout is refused, not misread",
               sameOk && differentRejected && shortRejected ? 0 : 1, 0);

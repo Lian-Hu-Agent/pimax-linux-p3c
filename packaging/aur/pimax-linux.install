@@ -1,0 +1,41 @@
+# Hooks for the pimax-linux package. Arch's convention: keep the message short and actionable, and
+# never write into a user's home from here - the driver has to be linked into SteamVR by the user who
+# runs it, which is what pimax-linux-steamvr is for.
+
+post_install() {
+    cat <<'EOF'
+pimax-linux: the driver is installed under /opt/pimax-linux but is not active yet.
+
+  Run once, as the user who runs SteamVR:
+
+      pimax-linux-steamvr
+
+  It symlinks the driver into your SteamVR installation (<SteamVR>/drivers/pimax) and registers the
+  Pimax Control overlay, then tells you what to do next. The link resolves inside the Steam Linux
+  Runtime container, which shares the host's /opt (and /home, /srv, /mnt, /media, /var/tmp) but not
+  /usr - which is why the package does not live in /usr/lib. An upgrade keeps the link valid;
+  `pimax-linux-steamvr --check` reports whether the link and the registration are still in place, and
+  `--unlink` removes both.
+
+  udev rules and two systemd units were installed. `pimax-edid-fix.service` is triggered by udev
+  when the headset appears; to power the headset down with the machine:
+
+      systemctl enable pimax-shutdown.service
+
+  Diagnostics: pimax-probe list | info | state | screen wake | audio | edidfix --apply
+  Documentation: /usr/share/doc/pimax-linux/
+EOF
+}
+
+post_upgrade() {
+    post_install
+}
+
+pre_remove() {
+    cat <<'EOF'
+pimax-linux: the driver directory and the overlay are still linked into your SteamVR installation.
+  Before removing the package, or afterwards to clean up:
+
+      pimax-linux-steamvr --unlink
+EOF
+}

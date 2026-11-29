@@ -65,18 +65,67 @@ Eye-tracking calibration is described in [EYE-TRACKING.md](docs/EYE-TRACKING.md)
   guide's artwork); configure with `-DPIMAX_NO_GUIDE=ON` to build only the driver, probe and tools with
   neither. libpipewire-0.3 is optional and is what lets the driver find the headset's audio endpoint;
   without it everything else works and audio is left to the desktop. The installer also uses rsync (or
-  cp) and python3 for the Steam manifest edit. The JSON library is vendored.
+  cp) and python3 for the Steam manifest edit.
 
 ## Install
 
-**1. Build.**
+The package is the supported way in: it is built from the tag in an Arch container, installs
+everything system-wide and needs no compiler. Building from source is the fallback — for a modified
+tree, or to hack on the driver. [packaging/aur/PKGBUILD](packaging/aur/PKGBUILD) is the recipe the
+package is built from, so `makepkg` on it gives byte-for-byte the same install.
+
+**1. Install the package (preferred).**
+
+```bash
+sudo pacman -U pimax-linux-*.pkg.tar.zst     # from the release page
+pimax-linux-steamvr                          # as the user who runs SteamVR
+```
+
+It installs the driver under `/opt/pimax-linux`, `pimax-probe` and `pimax-control` on `PATH`, and the
+udev rules and both systemd units system-wide — so the source steps further down are already done.
+`pimax-edid-fix.service` is triggered by udev and needs nothing enabled; enable the other one if you
+want the headset powered off with the machine:
+
+```bash
+sudo systemctl enable pimax-shutdown.service      # test: pimax-probe shutdown --dry-run
+```
+
+`pimax-linux-steamvr` symlinks the driver into `<SteamVR>/drivers/pimax` and registers **Pimax
+Control** as a startup overlay app, for SteamVR installations in `~/.steam`, `~/.local/share/Steam`
+or any library `libraryfolders.vdf` lists. It writes nothing into SteamVR's own settings.
+`pimax-linux-steamvr --check` reports whether the link and the registration are still in place, and
+`--unlink` removes both again; nothing needs re-running after an upgrade, because the link points at
+`/opt`.
+
+`/opt` rather than `/usr/lib` is deliberate. SteamVR runs inside the Steam Linux Runtime container,
+which shares the host's `/opt` (with `/home`, `/srv`, `/mnt`, `/media` and `/var/tmp`) but supplies
+its own `/usr` — a link into `/usr/lib` resolves to nothing in there and the driver is skipped without
+an error. See [docs/RELEASING.md](docs/RELEASING.md#what-steamvr-can-see).
+
+**2. Start SteamVR and run Room Setup once.**
+
+`vrserver.txt` should show `[pimax] driver: HMD registered`. Then, in the SteamVR status window, run
+**Room Setup → Standing Only**. The guide detects that the chaperone is uncalibrated and keeps publishing
+a live pose, so the headset need not be worn — SteamVR's UI asks you to put it down, and it can now be
+tracked while it sits there. This writes the standing zero
+pose that SteamVR's **Recentre** button rewrites; without it, recentre has nothing to act on.
+
+Put the headset on afterwards: the wearing guide appears and walks through eye placement, then offers to
+tune IPD.
+
+To stop the driver picking up the headset without stopping SteamVR, set `device.startWithoutHeadset` to
+`false`; to disable the guide, remove it from SteamVR's *Startup Overlay Apps* list.
+
+### Building from source instead
+
+**Build.**
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j"$(nproc)"
 ```
 
-**2. udev rules, EDID override and the eye tracker (root, once).**
+**udev rules, EDID override and the eye tracker (root, once).**
 
 The headset needs permission rules, an EDID override, and for eye tracking a rule for the Tobii tracker that
 appears once the headset enables it. **The EDID override is applied for you**: the rule fires when the
@@ -116,7 +165,7 @@ follow-up; until then, do not install these rules on a shared host.
 If eye tracking registers but gaze never arrives, check `scripts/99-pimax-tobii.rules` is installed and
 `2104:0220` appears once the headset is on. See [docs/EYE-TRACKING.md](docs/EYE-TRACKING.md).
 
-**3. Install the driver (no root).**
+**Install the driver (no root).**
 
 Quit SteamVR first: replacing a library while the runtime has it mapped leaves SteamVR on the old code,
 and the installer checks for `vrserver`/`vrmonitor`/`vrcompositor`/`pimax-control` and refuses rather than
@@ -132,7 +181,7 @@ library. It then verifies the installed `.so`, `driver.vrresources` and config a
 `--no-build` installs whatever `build/pimax` already holds, which is how an edited icon or config fails to
 ship.
 
-If you want the boot-time services (EDID override, headset shutdown), re-run it as
+If you also want the boot-time services (EDID override, headset shutdown) from this path, re-run it as
 `./scripts/install.sh --system`. It prompts for sudo and installs the probe to `/usr/local/bin`, the two
 documents the units reference, the three udev rules, the two systemd units, and — on a host with NVIDIA
 and pacman — the NVIDIA patch tree and the two pacman hooks that keep it applied. It also writes
@@ -142,24 +191,23 @@ non-pacman host the hooks are skipped; the patch tree is still installed for the
 `sudo systemctl enable pimax-shutdown.service` if you want the headset powered off with the PC (test
 `pimax-probe shutdown --dry-run` first). The EDID unit is triggered by udev and needs no enabling.
 
-This copies the driver into SteamVR's `drivers/pimax`, registers **Pimax Control** as a startup overlay
-app, and installs the guide's artwork. It does not modify SteamVR's settings.
-
-**4. Start SteamVR and run Room Setup once.**
-
-`vrserver.txt` should show `[pimax] driver: HMD registered`. Then, in the SteamVR status window, run
-**Room Setup → Standing Only**. The guide detects that the chaperone is uncalibrated and keeps publishing
-a live pose, so the headset need not be worn — SteamVR's UI asks you to put it down, and it can now be
-tracked while it sits there. This writes the standing zero
-pose that SteamVR's **Recentre** button rewrites; without it, recentre has nothing to act on.
-
-Put the headset on afterwards: the wearing guide appears and walks through eye placement, then offers to
-tune IPD.
-
-To stop the driver picking up the headset without stopping SteamVR, set `device.startWithoutHeadset` to
-`false`; to disable the guide, remove it from SteamVR's *Startup Overlay Apps* list.
+This copies the driver into SteamVR's `drivers/pimax` rather than linking it, registers **Pimax
+Control** as a startup overlay app, and installs the guide's artwork. It does not modify SteamVR's
+settings. Start SteamVR and run Room Setup as in step 2 above.
 
 ### Uninstall
+
+**The package:**
+
+```bash
+pimax-linux-steamvr --unlink     # remove the driver link and the overlay registration
+sudo pacman -R pimax-linux       # then the package itself
+```
+
+Your data stays where it is: `~/.config/pimax/` (settings), `~/.local/share/pimax/` (gaze map,
+calibration inputs, logs). The headset itself is untouched; firmware was never written.
+
+**A source install:**
 
 ```bash
 ./scripts/install.sh --uninstall
@@ -245,22 +293,27 @@ Groups that matter day to day:
 | `chaperone` | `provide = false` leaves the play space to SteamVR, which is what makes Room Setup and recentre work. Setting it true makes the driver supply the play area instead: no setup prompt, but SteamVR then hides Room Setup and its recentre does nothing |
 | `display.refreshHz` | the panel rate; the EDID offers one mode, 119.98 Hz, so changing this does not add a mode |
 
-The configuration is read at configure time, so after editing it: `./scripts/install.sh` with SteamVR
-stopped — the installer rebuilds and re-copies it, and verifies the copy afterwards.
+The configuration is read when the driver is set up, so restart SteamVR after editing it. The
+package's copy is `/opt/pimax-linux/driver/config/pimax.json`, which an upgrade replaces — put
+lasting changes in `~/.config/pimax/pimax.json` (what the panel writes). A source tree rebuilds and
+re-copies it with `./scripts/install.sh`; do that with SteamVR stopped.
 
 ## Tools
 
+The package puts `pimax-probe` and `pimax-control` on `PATH`; a source build has them in `build/`.
+The last three are build-time tools that are not packaged.
+
 ```bash
-./build/pimax-probe selftest      # math and config consistency, no hardware
-./build/pimax-probe info          # device handshake: proto, model, serial
-./build/pimax-probe display       # resolved geometry, FOV, eye positions
-./build/pimax-probe ipd 64.5      # move the lenses; bare `ipd` reads the current separation
-./build/pimax-probe ipdf 64.5     # write a float payload directly (bypasses the 58-72 mm clamp)
-./build/pimax-probe screen on|off # panel standby
-./build/pimax-probe vst 0|1       # VST stream (disables 6DoF — see the warning it prints)
-./build/pimax-probe controllers status
-./build/pimax-probe shutdown      # power the headset down; enable pimax-shutdown.service for PC shutdown
-./build/pimax-probe edidfix       # check/apply the EDID override
+pimax-probe selftest      # math and config consistency, no hardware
+pimax-probe info          # device handshake: proto, model, serial
+pimax-probe display       # resolved geometry, FOV, eye positions
+pimax-probe ipd 64.5      # move the lenses; bare `ipd` reads the current separation
+pimax-probe ipdf 64.5     # write a float payload directly (bypasses the 58-72 mm clamp)
+pimax-probe screen on|off # panel standby
+pimax-probe vst 0|1       # VST stream (disables 6DoF — see the warning it prints)
+pimax-probe controllers status
+pimax-probe shutdown      # power the headset down; enable pimax-shutdown.service for PC shutdown
+pimax-probe edidfix       # check/apply the EDID override
 ./build/warp_compare a.json b.json  # score two optics configurations, in degrees and pixels
 ./build/probe_distort             # the warp at centre and edges
 ./build/vr_pose_probe             # watch what the runtime believes, without the headset

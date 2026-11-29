@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.2.2 — the Arch package
+
+### Added
+
+- **An Arch Linux package** (`packaging/aur/PKGBUILD`, plus its AUR recipe and `pimax-linux-steamvr`):
+  built with `makepkg`, it installs the driver under `/opt/pimax-linux`, the probe and the panel on
+  `PATH`, the udev rules and both units, and adds `pimax-linux-steamvr` to symlink the driver into a
+  user's SteamVR installation and register the overlay (`--check` reports the state, `--unlink`
+  removes it). The README installs from the package first now; building from source is the fallback.
+- **Releases are pacman packages.** The public build runs in `archlinux:base-devel`, refuses to start
+  unless the tag, the PKGBUILD's `pkgver` and the CMake project version agree, and attaches
+  `pimax-linux-X.Y.Z-1-x86_64.pkg.tar.zst` with `SHA256SUMS`. There is no portable tarball on
+  purpose: a driver built against another distribution's glibc, PipeWire and Qt cannot be supported
+  from a release page.
+
+### Changed
+
+- **The package payload lives in `/opt/pimax-linux`, not `/usr/lib`.** SteamVR runs inside the Steam
+  Linux Runtime container, which shares the host's `/opt` (with `/home`, `/srv`, `/mnt`, `/media` and
+  `/var/tmp`) and supplies its own `/usr`. A link into `/usr/lib` resolved to nothing in there and the
+  driver was skipped without an error; from `/opt` the link works, needs no copy, and an upgrade needs
+  no re-run. [RELEASING.md](docs/RELEASING.md#what-steamvr-can-see) has the mount-table evidence.
+
+### Fixed
+
+- **The packaged driver was never loaded.** The helper symlinked `<SteamVR>/drivers/pimax` to
+  `/usr/lib/pimax-linux/driver` and registered the overlay manifest from the same place. `vrserver`
+  runs in the Steam Linux Runtime container and logged
+  `Skipping external driver /usr/lib/pimax-linux/driver because it is not a directory` and
+  `<manifest> - Unable to read manifest`: that container shares the host's `$HOME`, `/opt`, `/srv`,
+  `/mnt`, `/media` and `/var/tmp` but supplies its own `/usr`, so the host path does not exist inside
+  it. The payload now installs under `/opt/pimax-linux`, which is on the shared list - the helper is a
+  plain symlink again, needs no copy, and a package upgrade needs no re-run. The guide art, which the
+  package had been missing, is reached through the driver's own resources.
+- **The self-test crashed on a `-march=x86-64-v3` build** (CachyOS's default): `shm::Header` puts its
+  atomics on their own cache lines with `alignas(64)`, and the self-test allocated it with plain
+  `operator new`, which is 16-byte aligned - so the compiler's aligned vector stores for the following
+  members faulted. It now allocates with `std::make_unique`, which honours `alignof`.
+- **The wearing guide came up as red squares**: the package shipped no guide art, so the panel had
+  nothing to rasterise. It now comes from the driver's own resources, through
+  `app/resources -> ../driver/resources`, which is one of the directories the panel already searches.
+
+Verified on hardware for this entry: `pacman -U`, `pimax-linux-steamvr`, then SteamVR logging
+`Loaded server driver pimax`, `pimax-control` and its `--panel` instance starting, both app keys
+registered, and the guide drawing. The `-march=x86-64-v3` crash was found by the package build itself,
+which is why the release gate now builds with that flag.
+
 ## 0.2.1 — the wear fix, and releases from the private repository
 
 ### Changed
@@ -14,9 +61,8 @@
 
 - **A release pipeline.** Tagging `vX.Y.Z` publishes a *snapshot* of that tag to the public GitHub
   mirror, one commit per release, whose diff is everything since the previous release; GitHub Actions
-  then builds and attaches a prebuilt tarball. The development history stays on the private server.
+  then builds and attaches the package. The development history stays on the private server.
   [RELEASING.md](docs/RELEASING.md) describes the model and what is published.
-
 
 ### Fixed
 
@@ -34,6 +80,10 @@
 Verified on hardware for this entry: panel off on `standby: enter`, panel and presence back on wear,
 with no HID reopen or stalled read in the session log. The eye-tracker lock change is exercised by that
 same session; the stalled-read path itself was observed, not re-tested under a fresh stall.
+
+
+
+
 
 ## 0.2.0 — first beta
 

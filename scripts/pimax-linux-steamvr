@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Link the packaged driver into a user's SteamVR installation, and register the Pimax Control
+# overlay with it.
+#
+#   pimax-linux-steamvr              link the driver and register the overlay
+#   pimax-linux-steamvr --unlink     remove both again
+#   pimax-linux-steamvr --check      report whether the link and the registration are in place
+#   pimax-linux-steamvr --dry-run    print what would be touched
+#
+# Why a helper instead of doing it in the package: SteamVR lives in a per-user library
+# (~/.steam, ~/.local/share/Steam, or wherever Steam's libraryfolders.vdf says), it is not a system
+# package this file could depend on, and a package that wrote into a home directory would be wrong
+# for every other user on the machine. This runs as the user, once.
+#
+# Why the payload is in /opt and this is a symlink: vrserver runs inside the Steam Linux Runtime
+# container (steamrt64 + pressure-vessel). That container shares the host's /home, /opt, /srv, /mnt,
+# /media and /var/tmp, but supplies its own /usr - so /usr/lib/pimax-linux does not exist for the
+# driver at all, and a symlink into it resolves to nothing:
+#   Skipping external driver /usr/lib/pimax-linux/driver because it is not a directory
+# /opt is on the shared list, so a link to /opt/pimax-linux/driver works both inside the container
+# and on the host, needs no copy, and follows package upgrades by itself.
+set -euo pipefail
+
+pkg_dir="/opt/pimax-linux"
+driver_dir="$pkg_dir/driver"
+app_manifest="$pkg_dir/app/pimax-control.vrmanifest"
+# What the previous version of this helper copied into the home directory instead of linking.
+stale_home="${XDG_DATA_HOME:-$HOME/.local/share}/pimax"
+running_names="vrmonitor vrserver vrcompositor pimax-control"
+
+unlink=0
+dry=0
+force=0
+check=0
+for arg in "$@"; do
+    case "$arg" in
+        --unlink) unlink=1 ;;
+        --dry-run) dry=1 ;;
+        --force) force=1 ;;
+        --check) check=1 ;;
+        -h|--help) sed -n '9,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "pimax-linux-steamvr: unknown option $arg" >&2; exit 2 ;;
+    esac
+done
+
+run() {
+    if [[ $dry -eq 1 ]]; then printf '  would: %s\n' "$*"; else "$@"; fi
+}
+
+# Every place SteamVR can live: the documented fixed paths plus any library Steam actually lists.
+steam_roots() {
+    local vdf path
+    {
+        [[ -n "${STEAMVR_PATH:-}" ]] && printf '%s\n' "${STEAMVR_PATH%/steamapps/common/SteamVR}"
+        printf '%s\n' "$HOME/.steam/steam" "$HOME/.local/share/Steam" "$HOME/.steam/root"
+        for vdf in "$HOME/.steam/steam/steamapps/libraryfolders.vdf" \
+                   "$HOME/.local/share/Steam/steamapps/libraryfolders.vdf"; do
+            [[ -f "$vdf" ]] || continue
+            while IFS= read -r path; do
+                [[ -n "$path" ]] && printf '%s\n' "$path"
+            done < <(sed -n 's/.*"path"[[:space:]]*"\([^"]*\)".*/\1/p' "$vdf")
+        done
+    } | awk 'NF && !seen[$0]++'
+}
+
+steamvr_dirs() {
+    # ~/.steam/steam, ~/.steam/root and ~/.local/share/Steam are usually the same directory; resolve
+    # first and dedupe, so the link and the messages happen once per installation.
+    local root
+    {
+        while IFS= read -r root; do
+            [[ -d "$root/steamapps/common/SteamVR" ]] && readlink -f "$root/steamapps/common/SteamVR"
+        done < <(steam_roots)
+    } | awk 'NF && !seen[$0]++'
+}
+
+steam_config_dir() {
+    local cfg
+    for cfg in "$HOME/.local/share/Steam/config" "$HOME/.steam/steam/config"; do
+        [[ -d "$cfg" ]] && { printf '%s\n' "$cfg"; return 0; }
+    done
+    return 1
+}
+
+# Register (or deregister) the overlay app. SteamVR only discovers third-party apps listed in
+# appconfig.json, and the manifest path must be absolute - and readable from inside the runtime
+# container, which is why it names the /opt copy and not one under /usr.
+appconfig_edit() {
+    local config="$1" manifest="$2" unlink="$3" quiet="${4:-}"
+    python3 - "$config" "$manifest" "$unlink" "$quiet" <<'PY'
+import json, os, sys, tempfile
+
+path, manifest, unlink = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+quiet = sys.argv[4] == "quiet"
+data = {}
+if os.path.exists(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except Exception as e:
+        # Never replace a file we cannot parse: it holds every other app's registrations too.
+        print(f"  ERROR: {path} is not valid JSON ({e}); refusing to rewrite it", file=sys.stderr)
+        sys.exit(1)
+
+current = data.get("manifest_paths") or []
+paths = [p for p in current if p != manifest]
+if not unlink:
+    paths.append(manifest)
+data["manifest_paths"] = paths
+if paths == current:
+    if not quiet:
+        print(f"  already {'deregistered' if unlink else 'registered'} in {path}")
+    sys.exit(0)
+
+fd, tmp = tempfile.mkstemp(prefix=".appconfig.", dir=os.path.dirname(path) or ".")
+with os.fdopen(fd, "w") as f:
+    json.dump(data, f, indent=3)
+    f.flush()
+    os.fsync(f.fileno())
+os.replace(tmp, path)
+if not quiet:
+    print(f"  {'deregistered' if unlink else 'registered'} Pimax Control in {path}")
+PY
+}
+
+registered_in() {
+    python3 - "$1" "$2" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        data = json.load(f)
+except Exception:
+    sys.exit(1)
+sys.exit(0 if sys.argv[2] in (data.get("manifest_paths") or []) else 1)
+PY
+}
+
+mapfile -t found < <(steamvr_dirs)
+if [[ ${#found[@]} -eq 0 ]]; then
+    echo "pimax-linux-steamvr: no SteamVR installation found." >&2
+    echo "  Install SteamVR first, or point STEAMVR_PATH at it, e.g." >&2
+    echo "  STEAMVR_PATH=~/.local/share/Steam/steamapps/common/SteamVR pimax-linux-steamvr" >&2
+    exit 1
+fi
+if [[ ! -d "$driver_dir" ]]; then
+    echo "pimax-linux-steamvr: $driver_dir is missing - is the pimax-linux package installed?" >&2
+    exit 1
+fi
+
+steam_config="$(steam_config_dir || true)"
+
+if [[ $check -eq 1 ]]; then
+    bad=0
+    for steamvr in "${found[@]}"; do
+        link="$steamvr/drivers/pimax"
+        if [[ -L "$link" && "$(readlink -f "$link")" == "$(readlink -f "$driver_dir")" ]]; then
+            echo "linked in $steamvr"
+        else
+            echo "not linked in $steamvr (run pimax-linux-steamvr)"; bad=1
+        fi
+    done
+    if [[ -z "$steam_config" ]]; then
+        echo "no Steam config directory found - start SteamVR once"; bad=1
+    elif registered_in "$steam_config/appconfig.json" "$app_manifest"; then
+        echo "Pimax Control registered in $steam_config/appconfig.json"
+    else
+        echo "Pimax Control not registered (run pimax-linux-steamvr)"; bad=1
+    fi
+    exit $bad
+fi
+
+if [[ $unlink -eq 0 && $force -eq 0 ]]; then
+    running=()
+    for name in $running_names; do
+        pgrep -x "$name" >/dev/null 2>&1 && running+=("$name")
+    done
+    if (( ${#running[@]} )); then
+        echo "SteamVR is running (${running[*]})." >&2
+        echo "Quit it first: replacing the driver underneath it leaves the runtime on the old library." >&2
+        echo "(--force installs anyway, which is only useful for a dry run.)" >&2
+        exit 1
+    fi
+fi
+
+for steamvr in "${found[@]}"; do
+    link="$steamvr/drivers/pimax"
+    echo "SteamVR: $steamvr"
+    if [[ $unlink -eq 1 ]]; then
+        if [[ -L "$link" ]]; then
+            run rm -f "$link"
+            echo "  removed $link"
+        elif [[ -e "$link" ]]; then
+            echo "  $link is not a symlink - left alone (a per-user install lives there)" >&2
+        else
+            echo "  nothing linked at $link"
+        fi
+        continue
+    fi
+    # A per-user install (scripts/install.sh) puts a real directory there; do not clobber it silently.
+    if [[ -e "$link" && ! -L "$link" ]]; then
+        echo "  $link is a real directory, not a link - it belongs to a per-user install." >&2
+        echo "  Remove it (or run install.sh --uninstall) and run this again." >&2
+        continue
+    fi
+    run ln -sfn "$driver_dir" "$link"
+    echo "  linked $link -> $driver_dir"
+done
+
+if [[ $unlink -eq 1 ]]; then
+    # The old helper copied the overlay here; drop it so nothing shadows the packaged copy.
+    for stale in "$stale_home/bin" "$stale_home/guide" "$stale_home/pimax-control.vrmanifest"; do
+        [[ -e "$stale" ]] && { run rm -rf "$stale"; echo "  removed $stale"; }
+    done
+    if [[ -n "$steam_config" ]]; then
+        run appconfig_edit "$steam_config/appconfig.json" "$app_manifest" 1
+    fi
+    exit 0
+fi
+
+# Earlier versions of this helper copied the overlay into the home directory; that copy would shadow
+# the packaged one and go stale, so it is removed on sight.
+for stale in "$stale_home/bin" "$stale_home/guide" "$stale_home/pimax-control.vrmanifest"; do
+    if [[ -e "$stale" ]]; then
+        run rm -rf "$stale"
+        echo "  removed the old copy at $stale"
+    fi
+done
+if [[ -n "$steam_config" ]]; then
+    run appconfig_edit "$steam_config/appconfig.json" "$stale_home/pimax-control.vrmanifest" 1 quiet
+fi
+
+if [[ -z "$steam_config" ]]; then
+    echo "No Steam config directory found - Pimax Control not registered." >&2
+    echo "Start SteamVR once, then run this again." >&2
+    exit 0
+fi
+
+if [[ $dry -eq 1 ]]; then
+    echo "  would register $app_manifest in $steam_config/appconfig.json"
+    exit 0
+fi
+
+appconfig_edit "$steam_config/appconfig.json" "$app_manifest" 0
+
+cat <<'EOF'
+
+Next:
+  - the panels are leased by the compositor, so start SteamVR as usual: steam steam://run/250820
+  - pimax-probe is on PATH for diagnostics (list, info, state, screen, audio, edidfix ...)
+  - the boot-time EDID fix is a udev-triggered unit and needs nothing enabled
+  - to power the headset down with the machine:  sudo systemctl enable pimax-shutdown.service
+  - the link points at /opt/pimax-linux, so a package upgrade needs no re-run; `--check` says so
+EOF

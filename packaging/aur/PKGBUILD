@@ -1,0 +1,125 @@
+# Maintainer: NeoAcheron (https://github.com/NeoAcheron)
+#
+# SteamVR driver for the Pimax Crystal (P3B) on Arch Linux: display, 6DoF from the headset's own
+# SLAM, controllers, Tobii eye tracking, auto-IPD, the wearing guide and DisplayPort audio routing.
+#
+# This package installs the driver under /opt/pimax-linux and does not touch anyone's SteamVR
+# directory by itself. Run
+#
+#     pimax-linux-steamvr
+#
+# once per user (and again after SteamVR moves): it symlinks the driver into the SteamVR installation
+# and registers the Pimax Control overlay app. `pimax-linux-steamvr --unlink` undoes that.
+#
+# /opt rather than /usr/lib is deliberate. SteamVR runs inside the Steam Linux Runtime container,
+# which shares the host's /home, /opt, /srv, /mnt, /media and /var/tmp but supplies its own /usr -
+# so a symlink into /usr/lib/pimax-linux resolves to nothing for the driver, and the copy that
+# would otherwise be needed goes stale on every upgrade. /opt is on the shared list.
+#
+# The third-party code is the same pair of pinned submodules the repository uses, listed as separate
+# sources so a rebuild is not at the mercy of a git checkout with submodules enabled: nlohmann/json
+# (MIT, for the config reader) and the OpenVR SDK (BSD-3-Clause, headers and the client library).
+
+pkgname=pimax-linux
+pkgver=0.2.2
+pkgrel=1
+pkgdesc='SteamVR driver for the Pimax Crystal: display, 6DoF SLAM, controllers, eye tracking, audio'
+arch=('x86_64')
+# One package, not two. Arch's makepkg defaults to building a -debug split package as well, which
+# doubles the release artifact and makes the documented `pacman -U pimax-linux-*.pkg.tar.zst` install
+# both. The binary is stripped; ask for a debug build with `makepkg --config` if you need one.
+options=('!debug')
+url='https://github.com/NeoAcheron/pimax-linux'
+license=('GPL-3.0-or-later')
+depends=('glibc' 'gcc-libs' 'pipewire' 'qt6-base' 'librsvg' 'libglvnd')
+makedepends=('cmake' 'gcc' 'make' 'pkgconf' 'git')
+optdepends=('steam: the SteamVR runtime this driver plugs into')
+install="$pkgname.install"
+_ghrepo='NeoAcheron/pimax-linux'
+_nlohmann_tag='v3.12.0'
+_openvr_tag='v2.15.6'
+
+source=("$pkgname::git+https://github.com/$_ghrepo.git#tag=v$pkgver"
+        "nlohmann-json::git+https://github.com/nlohmann/json.git#tag=$_nlohmann_tag"
+        "openvr::git+https://github.com/ValveSoftware/openvr.git#tag=$_openvr_tag")
+sha256sums=('SKIP' 'SKIP' 'SKIP')
+
+build() {
+    cd "$pkgname"
+
+    # The two submodules, as sources rather than as a `--recurse-submodules` clone: makepkg fetches
+    # each one itself, so the build never depends on the state of someone's submodule checkout.
+    install -dm755 third_party
+    rm -rf third_party/nlohmann third_party/openvr
+    cp -a "$srcdir/nlohmann-json" third_party/nlohmann
+    cp -a "$srcdir/openvr" third_party/openvr
+
+    cmake -S . -B build \
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DOPENVR_HEADERS="$PWD/third_party/openvr/headers" \
+        -DOPENVR_LIB_DIR="$PWD/third_party/openvr/lib/linux64"
+    cmake --build build --target dist --parallel "$(nproc)"
+}
+
+check() {
+    cd "$pkgname"
+    ./build/pimax-probe selftest
+}
+
+package() {
+    cd "$pkgname"
+
+    # The SteamVR driver directory as the runtime expects it: driver_pimax.so under bin/linux64,
+    # with the resources (guide art, render models) and the shipped config beside it. It lives in
+    # /opt so that a symlink from SteamVR resolves inside the runtime container (see the header).
+    install -dm755 "$pkgdir/opt/pimax-linux/driver"
+    cp -a build/pimax/. "$pkgdir/opt/pimax-linux/driver/"
+    # The tree's own copies of the tools are on PATH already.
+    rm -f "$pkgdir/opt/pimax-linux/driver/pimax-probe" "$pkgdir/opt/pimax-linux/driver/pimax-control"
+
+    # The overlay app, laid out exactly as the manifest expects it: binary_path_linux is relative to
+    # the manifest, and the client library sits next to the binary (RUNPATH $ORIGIN).
+    install -dm755 "$pkgdir/opt/pimax-linux/app/bin"
+    install -m644 resources/pimax-control.vrmanifest "$pkgdir/opt/pimax-linux/app/"
+    install -m755 build/pimax-control "$pkgdir/opt/pimax-linux/app/bin/pimax-control"
+    install -m644 third_party/openvr/lib/linux64/libopenvr_api.so \
+        "$pkgdir/opt/pimax-linux/app/bin/libopenvr_api.so"
+    # The panel looks for the wearing-guide art in ../resources/guide beside its binary; point that
+    # at the copy the driver already ships rather than installing a second one.
+    ln -s ../driver/resources "$pkgdir/opt/pimax-linux/app/resources"
+
+    install -Dm755 build/pimax-probe "$pkgdir/opt/pimax-linux/bin/pimax-probe"
+    install -Dm755 scripts/pimax-linux-steamvr "$pkgdir/opt/pimax-linux/bin/pimax-linux-steamvr"
+
+    # On PATH for the user, for the udev-triggered EDID service and for the shutdown unit.
+    install -dm755 "$pkgdir/usr/bin"
+    ln -s /opt/pimax-linux/bin/pimax-probe "$pkgdir/usr/bin/pimax-probe"
+    ln -s /opt/pimax-linux/app/bin/pimax-control "$pkgdir/usr/bin/pimax-control"
+    ln -s /opt/pimax-linux/bin/pimax-linux-steamvr "$pkgdir/usr/bin/pimax-linux-steamvr"
+
+    # udev rules (headset access, EDID override trigger, Tobii permissions) and the two units. The
+    # units are written for a per-user install under /usr/local, so their paths are rewritten here.
+    install -Dm644 scripts/99-pimax.rules "$pkgdir/usr/lib/udev/rules.d/99-pimax.rules"
+    install -Dm644 scripts/99-pimax-edid.rules "$pkgdir/usr/lib/udev/rules.d/99-pimax-edid.rules"
+    install -Dm644 scripts/99-pimax-tobii.rules "$pkgdir/usr/lib/udev/rules.d/99-pimax-tobii.rules"
+
+    install -dm755 "$pkgdir/usr/lib/systemd/system"
+    for unit in pimax-edid-fix.service pimax-shutdown.service; do
+        sed -e 's#/usr/local/bin/pimax-probe#/usr/bin/pimax-probe#g' \
+            -e 's#/usr/local/share/pimax-linux/docs#/usr/share/doc/pimax-linux#g' \
+            "scripts/$unit" > "$pkgdir/usr/lib/systemd/system/$unit"
+        chmod 644 "$pkgdir/usr/lib/systemd/system/$unit"
+    done
+
+    install -d "$pkgdir/usr/share/doc/pimax-linux"
+    install -m644 README.md CHANGELOG.md ASSETS.md LICENSE "$pkgdir/usr/share/doc/pimax-linux/"
+    cp -a docs/. "$pkgdir/usr/share/doc/pimax-linux/docs/"
+
+    # The manifest inside the driver directory is only read by SteamVR; keep the licence with the
+    # files it covers.
+    install -m644 third_party/nlohmann/LICENSE.MIT \
+        "$pkgdir/usr/share/doc/pimax-linux/LICENSE.nlohmann-json"
+    install -m644 third_party/openvr/LICENSE \
+        "$pkgdir/usr/share/doc/pimax-linux/LICENSE.openvr"
+}
