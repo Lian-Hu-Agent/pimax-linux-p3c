@@ -1,0 +1,11 @@
+{
+  "name": "pimax",
+  "directory": "",
+  "version": "@PROJECT_VERSION@",
+  "alwaysActivate": true,
+  "resourceOnly": false,
+  "redirectsDisplay": false,
+  "hmd_presence": [
+    "34A4.0012"
+  ]
+}

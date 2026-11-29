@@ -1,0 +1,9 @@
+{
+  "steamvr": {
+    "enableDistortion": true,
+    "maxRecommendedResolution": 16384
+  },
+  "driver_pimax": {
+    "enable": true
+  }
+}

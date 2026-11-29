@@ -1,0 +1,13 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = nvidia-open-dkms
+Target = nvidia-dkms
+Target = linux-*
+Target = limine-mkinitcpio
+
+[Action]
+Description = Checking that the built NVIDIA modeset module carries the Pimax merged-head fixes
+When = PostTransaction
+Exec = /usr/local/share/pimax-linux/nvidia-patches/nvidia-patch-reapply.sh --verify --fallback

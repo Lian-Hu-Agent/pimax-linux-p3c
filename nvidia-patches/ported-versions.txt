@@ -1,0 +1,5 @@
+# Versions with patches ported to their source tree (compile-checked against that source, not tested on
+# hardware). These apply with --fuzz=0; a relaxed match means the source changed again and the port is
+# stale. Patching still needs the opt-in (allow_untested), because "it compiles" is not "it works".
+615.78.08
+620.70.06

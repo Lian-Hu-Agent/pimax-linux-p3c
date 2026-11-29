@@ -1,0 +1,12 @@
+# Re-apply the Pimax EDID non-desktop override when the headset appears.
+#
+# The override is written to debugfs and therefore forgotten on reboot. This asks
+# systemd to run pimax-edid-fix.service when this device is plugged in; the unit
+# itself decides whether the fix is actually needed, so an already-correct EDID
+# costs nothing and does not reset the headset.
+#
+# Install with:
+#   sudo cp scripts/99-pimax-edid.rules /etc/udev/rules.d/
+#   sudo cp scripts/pimax-edid-fix.service /etc/systemd/system/
+#   sudo udevadm control --reload && sudo systemctl daemon-reload
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="34a4", ATTR{idProduct}=="0012", TAG+="systemd", ENV{SYSTEMD_WANTS}+="pimax-edid-fix.service"

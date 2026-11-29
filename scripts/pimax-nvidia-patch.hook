@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/src/*/dkms.conf
+Target = usr/lib/modules/*/build/include/
+
+[Action]
+Description = Applying the Pimax NVIDIA patches to the freshly installed source tree
+When = PostTransaction
+Exec = /usr/local/share/pimax-linux/nvidia-patches/nvidia-patch-reapply.sh --hook

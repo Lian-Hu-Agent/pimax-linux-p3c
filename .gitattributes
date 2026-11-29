@@ -1,0 +1,21 @@
+# Files that exist for the private repository and must not reach a public release snapshot.
+#
+# scripts/publish-github.sh builds that snapshot with `git archive`, which honours these marks, so the
+# exclusion is a property of the tree rather than a list in the publishing script that can drift.
+# Everything not listed here is published: keep the list short and deliberate.
+
+# Agent instructions and the private working notes.
+AGENTS.md       export-ignore
+docs/CLEANUP.md export-ignore
+
+# The private server's own CI and the publishing tooling. The public repository is generated, so it
+# has no use for either - and .gitea/ would point at a host the public readers cannot reach.
+.gitea/                 export-ignore
+scripts/publish-github.sh export-ignore
+
+# Scratch space: captures, analysis output, check gates. Disposable, and can hold hardware identifiers.
+tmp/            export-ignore
+
+# Editor and tooling leftovers that are not part of a release.
+.vscode/        export-ignore
+.idea/          export-ignore

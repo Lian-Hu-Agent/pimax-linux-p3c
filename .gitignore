@@ -1,0 +1,12 @@
+build/
+*.o
+*.so
+# Third-party code lives here as pinned submodules (see ASSETS.md). Their contents are not part of
+# this repository, so nothing under third_party/ needs ignoring - the gitlinks are what is tracked.
+
+# Scratch space for captures and analysis output. Never write these to /tmp: a capture
+# can represent real effort to re-record, and a reboot silently destroys it. Everything
+# here must be disposable-by-design and is removed at the end of each phase.
+/tmp/*
+!/tmp/README.md
+__pycache__/

@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The checks that are actionable on this tree. Everything that produced only noise is off, with the
+# reason, so the next person can re-enable a check deliberately rather than by accident.
+Checks: >
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-signal-handler,
+  -bugprone-signed-bitwise,
+  -bugprone-incorrect-roundings,
+  -bugprone-implicit-widening-of-multiplication-result,
+  performance-*,
+  -performance-enum-size,
+  -performance-no-int-to-ptr,
+  portability-*,
+  -portability-avoid-pragma-once
+WarningsAsErrors: ''
+HeaderFilterRegex: '.*/(src|tools)/.*'
+FormatStyle: file

@@ -1,0 +1,21 @@
+# Pimax Crystal (34a4) access for the OpenVR driver and diagnostics.
+# Install to /etc/udev/rules.d/ and reload:
+#   sudo cp 99-pimax.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+#
+# Access is granted with MODE rather than relying on TAG+="uaccess". uaccess asks
+# logind for an ACL on the seat user's behalf, and on a cold boot the headset
+# enumerates before the graphical session exists, so there is no seat owner to
+# grant it - the node stays root-owned and the driver cannot open it. Since there
+# is no group that every distribution both defines and adds desktop users to,
+# the nodes are opened to any local user instead. The match is scoped to Pimax's
+# vendor id, so this affects nothing but the headset.
+
+# DirectXR2 / legacy HID command and telemetry interface.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="34a4", MODE="0666"
+
+# Raw USB access for pimax-probe captures that bypass hidraw (optional).
+SUBSYSTEM=="usb", ATTR{idVendor}=="34a4", MODE="0666"
+
+# UVC tracking / controller cameras.
+SUBSYSTEM=="video4linux", ATTRS{idVendor}=="34a4", MODE="0666"

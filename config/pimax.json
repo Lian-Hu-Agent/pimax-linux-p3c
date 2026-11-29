@@ -1,0 +1,372 @@
+{
+  "name": "Pimax Crystal OG",
+  "modelNumber": "P3B",
+  "manufacturer": "Pimax",
+  "trackingSystem": "pimax",
+  "renderModel": "generic_hmd",
+  "inputProfile": "{pimax}/input/pimax_crystal_profile.json",
+  "logLevel": "info",
+  "display": {
+    "resolutionX": 2880,
+    "resolutionY": 2880,
+    "refreshHz": 120.0,
+    "rotation": 1,
+    "ipdMeters": 0.063,
+    "eyeRotationDeg": 5.0,
+    "edidVendorId": 53826,
+    "edidProductId": 0,
+    "directMode": false,
+    "displayOnDesktop": true,
+    "windowX": 0,
+    "windowY": 0,
+    "renderScale": 1.0,
+    "distortionZoom": 1.0,
+    "leftTransform": "none",
+    "rightTransform": "none",
+    "swapEyes": false,
+    "rightEyeRollDeg": 0.0,
+    "realDisplay": true,
+    "virtualDisplayProbe": false,
+    "distortionMeshResolution": 128,
+    "ipdPollMs": 200,
+    "renderTargetScale": 1.0
+  },
+  "distortion": {
+    "resolutionX": 2880,
+    "resolutionY": 2880,
+    "model": "bezier",
+    "chromaEnabled": true,
+    "maxFovX": 92.3,
+    "maxFovY": 93.1,
+    "fovClamping": true,
+    "fovZoom": 1.0,
+    "flatFovZoom": 1.0,
+    "offsetX": 0.0,
+    "offsetY": 0.0,
+    "chromaScale": 1.0,
+    "mapSize": 2048,
+    "points": [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        2.5,
+        6.066
+      ],
+      [
+        5.0,
+        12.177
+      ],
+      [
+        10.0,
+        24.23
+      ],
+      [
+        15.0,
+        36.183
+      ],
+      [
+        20.0,
+        47.859
+      ],
+      [
+        25.0,
+        59.14
+      ],
+      [
+        30.0,
+        69.98
+      ],
+      [
+        35.0,
+        80.123
+      ],
+      [
+        40.0,
+        89.485
+      ],
+      [
+        45.0,
+        97.878
+      ],
+      [
+        47.5,
+        101.621
+      ],
+      [
+        50.0,
+        105.079
+      ],
+      [
+        52.5,
+        108.201
+      ],
+      [
+        55.0,
+        110.749
+      ],
+      [
+        57.5,
+        113.563
+      ]
+    ],
+    "pointsRed": [
+      [
+        0.0,
+        0.5
+      ],
+      [
+        2.5,
+        0.5143
+      ],
+      [
+        5.0,
+        0.527
+      ],
+      [
+        10.0,
+        0.5473
+      ],
+      [
+        15.0,
+        0.5601
+      ],
+      [
+        20.0,
+        0.5649
+      ],
+      [
+        25.0,
+        0.5619
+      ],
+      [
+        30.0,
+        0.5509
+      ],
+      [
+        35.0,
+        0.5333
+      ],
+      [
+        40.0,
+        0.5103
+      ],
+      [
+        45.0,
+        0.484
+      ],
+      [
+        47.5,
+        0.4707
+      ],
+      [
+        50.0,
+        0.4575
+      ],
+      [
+        52.5,
+        0.4369
+      ],
+      [
+        55.0,
+        0.4196
+      ],
+      [
+        57.5,
+        0.4
+      ],
+      [
+        92.0,
+        0.4
+      ]
+    ],
+    "pointsBlue": [
+      [
+        0.0,
+        -0.7
+      ],
+      [
+        2.5,
+        -0.719
+      ],
+      [
+        5.0,
+        -0.7357
+      ],
+      [
+        10.0,
+        -0.7622
+      ],
+      [
+        15.0,
+        -0.7784
+      ],
+      [
+        20.0,
+        -0.7836
+      ],
+      [
+        25.0,
+        -0.778
+      ],
+      [
+        30.0,
+        -0.7615
+      ],
+      [
+        35.0,
+        -0.7361
+      ],
+      [
+        40.0,
+        -0.7033
+      ],
+      [
+        45.0,
+        -0.6663
+      ],
+      [
+        47.5,
+        -0.6476
+      ],
+      [
+        50.0,
+        -0.6291
+      ],
+      [
+        52.5,
+        -0.6007
+      ],
+      [
+        55.0,
+        -0.5769
+      ],
+      [
+        57.5,
+        -0.55
+      ],
+      [
+        92.0,
+        -0.55
+      ]
+    ]
+  },
+  "tracking": {
+    "axisBasis": [
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1
+    ],
+    "recenterOnActivate": false,
+    "predictionMs": 0.0,
+    "maxPredictionMs": 30.0,
+    "imuSensorDelayMs": 0.5,
+    "halfExposureMs": 5.0,
+    "levelOnWear": false,
+    "levelDelayMs": 1500,
+    "levelMaxAngularRateDegPerSec": 20.0,
+    "eyeHeightMeters": 1.6,
+    "gravityFusion": false,
+    "gravityKp": 0.3,
+    "gravityKi": 0.0,
+    "gravitySign": 1.0,
+    "gravityTolerance": 0.15,
+    "gravityMaxCorrectionDegPerSec": 20.0,
+    "gravityFromDeviceAttitude": true,
+    "recenterYawOnWear": false,
+    "gravityMaxRateDegPerSec": 120.0,
+    "deviceZRotateDeg": 0.0,
+    "attitudeFromDevice": true,
+    "deviceBodyYRotateDeg": 0.0,
+    "deviceYawOffsetDeg": 90.0,
+    "deviceWorldXOffsetDeg": 90.0,
+    "deviceWorldZOffsetDeg": 0.0,
+    "devicePosition": true,
+    "deviceVelocityDeadband": 0.008,
+    "deviceVelocityLeakPerSecond": 0.0,
+    "clearVst": true,
+    "integrateOffHead": true,
+    "deviceUpAxis": "X"
+  },
+  "device": {
+    "serialOverride": "",
+    "startWithoutHeadset": true,
+    "reconnectIntervalMs": 2000
+  },
+  "chaperone": {
+    "provide": false,
+    "playAreaX": 3.0,
+    "playAreaZ": 3.0,
+    "universeId": 1
+  },
+  "battery": {
+    "enabled": true
+  },
+  "proximity": {
+    "enabled": true,
+    "unwearSeconds": 3.0
+  },
+  "audio": {
+    "enabled": true,
+    "match": "Pimax",
+    "autoSwitch": true,
+    "switchProfile": true,
+    "pollMs": 1500
+  },
+  "displayLink": {
+    "waitForLink": true,
+    "waitForLinkSeconds": 10.0,
+    "restartOnLoss": false,
+    "restartMinSeconds": 2.0
+  },
+  "controller": {
+    "enabled": true,
+    "positionFrame": "world",
+    "lostMs": 10000,
+    "typeLeft": "oculus_touch",
+    "typeRight": "oculus_touch",
+    "positionYawDeg": 0.0,
+    "offsetX": -0.045,
+    "offsetY": 0.01,
+    "offsetZ": -0.269,
+    "inputProfile": "{oculus}/input/touch_profile.json",
+    "hasAnchor": false,
+    "useImuToDevice": false,
+    "frameFix": "none",
+    "genericModel": false,
+    "genericIcons": false,
+    "publishTouch": true,
+    "hapticScale": 1.0,
+    "analogRateHz": 125,
+    "velocityWindowMs": 0,
+    "publishVelocity": true
+  },
+  "eyeTracking": {
+    "enabled": true,
+    "stream": 1285,
+    "signX": 1,
+    "signY": 1,
+    "signZ": -1,
+    "targetMeters": 1.0,
+    "retryMs": 3000,
+    "requireWorn": true,
+    "idleSuspendSeconds": 12,
+    "autoIpd": false,
+    "autoIpdMinMm": 58.0,
+    "autoIpdMaxMm": 72.0,
+    "autoIpdStepMm": 1.0,
+    "autoIpdIntervalMs": 100,
+    "autoIpdTolerance": 0.05,
+    "autoIpdInvert": false,
+    "autoIpdMaxGazeSpread": 0.08,
+    "autoIpdSkipIfUnchanged": true,
+    "autoIpdSkipToleranceMm": 0.2
+  }
+}

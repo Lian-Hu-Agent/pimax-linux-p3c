@@ -1,0 +1,18 @@
+[Unit]
+Description=Apply the Pimax EDID non-desktop override and reset the headset
+Documentation=file:///usr/local/share/pimax-linux/docs/DISPLAY.md
+# Started by udev when the headset enumerates (ACTION=="add"), not on a boot timer.
+# No "once per boot" marker: the override lives in debugfs and can be lost again
+# after it has been applied - a re-enumeration, a compositor restart or a mode
+# reset - and a marker would leave the headset enumerating as a plain monitor for
+# the rest of the session with nothing willing to fix it. Re-running is cheap and
+# safe: pimax-probe compares the EDID the kernel reports with the one the patcher
+# would write, and only resets the headset when they differ, which also breaks the
+# re-enumerate -> trigger -> re-enumerate loop the marker was there to prevent.
+
+[Service]
+Type=oneshot
+# --wait lets the DRM connector come up; the headset takes a moment to be read.
+# The tool exits 0 whether it applied the override or found it already active.
+ExecStart=/usr/local/bin/pimax-probe edidfix --apply --wait 30
+TimeoutStartSec=120

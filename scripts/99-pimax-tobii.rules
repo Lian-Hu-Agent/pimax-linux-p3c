@@ -1,0 +1,10 @@
+# Tobii eye tracker built into the Pimax Crystal (P3B).
+#
+# The tracker is not present until the headset is asked to expose it over HID:
+#     pimax-probe ioctl setTobiiEyeDeviceEnable 1
+# It then enumerates as 2104:0220 "EyeChip".
+#
+# Scoped to the two IDs this headset actually uses (runtime and DFU) rather than every Tobii
+# device, so a standalone Eye Tracker 5 on the same machine is unaffected.
+SUBSYSTEM=="usb", ATTR{idVendor}=="2104", ATTR{idProduct}=="0220", MODE="0666"
+SUBSYSTEM=="usb", ATTR{idVendor}=="2104", ATTR{idProduct}=="0102", MODE="0666"

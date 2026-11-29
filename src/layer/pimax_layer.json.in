@@ -1,0 +1,16 @@
+{
+  "_license": "SPDX-License-Identifier: GPL-3.0-or-later. AI generated from reverse engineering; no warranty; see the repository licence header.",
+  "file_format_version": "1.1.2",
+  "layer": {
+    "name": "VK_LAYER_PIMAX_right_eye",
+    "type": "GLOBAL",
+    "library_path": "@PIMAX_LAYER_LIBRARY@",
+    "api_version": "1.3.0",
+    "implementation_version": "1",
+    "description": "Pimax Crystal right-eye rotation for vrcompositor",
+    "functions": {
+      "vkGetInstanceProcAddr": "pimax_GetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "pimax_GetDeviceProcAddr"
+    }
+  }
+}

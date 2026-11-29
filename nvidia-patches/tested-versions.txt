@@ -1,0 +1,4 @@
+# NVIDIA driver versions whose patches were verified on the physical headset (right eye shows the right
+# half, no display-engine hang). Versions listed here are patched without any opt-in.
+# Nothing has been verified by this project yet: 610.57.04 was tested by omarchyvr, and 615.78.08 was a
+# compile-checked port only. Add a version here once the picture has actually been seen working.

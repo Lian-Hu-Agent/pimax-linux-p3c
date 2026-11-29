@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Formatting for the tree as it stands: braces attached, 4-space indent, 100 columns, comments left
+# alone (most of this repository's long lines are prose that reads better unbroken).
+BasedOnStyle: LLVM
+Language: Cpp
+Standard: c++20
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ColumnLimit: 100
+ReflowComments: false
+PointerAlignment: Right
+ReferenceAlignment: Right
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortLambdasOnASingleLine: Inline
+BreakBeforeBraces: Attach
+IndentCaseLabels: false
+NamespaceIndentation: None
+SortIncludes: true
+IncludeBlocks: Preserve
+AlignConsecutiveAssignments: false
+AlignConsecutiveDeclarations: false

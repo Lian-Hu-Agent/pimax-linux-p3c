@@ -1,0 +1,24 @@
+[Unit]
+Description=Power off the Pimax headset before the machine goes down
+Documentation=file:///usr/local/share/pimax-linux/docs/SHUTDOWN.md
+# Why this exists: the headset does not notice the PC going away. It stays in PC mode with its
+# panel and its controller radio alive, which sits there drawing power for days. Sending the
+# headset Pimax Play's own shutdown command at the right moment fixes both: the headset's Android
+# system powers down, and its controller radio goes with it.
+#
+# DefaultDependencies=no is required to be able to run before shutdown.target. Running this early
+# (rather than as a very late unit) keeps the headset still enumerated on USB, which is when the
+# command can actually be delivered.
+DefaultDependencies=no
+Before=shutdown.target poweroff.target reboot.target halt.target kexec.target
+JobTimeoutSec=20s
+
+[Service]
+Type=oneshot
+# The leading "-" means "ignore failure": if the headset is already off, unplugged, or the
+# machine is going down for another reason, this must never interfere with the shutdown.
+ExecStart=-/usr/local/bin/pimax-probe shutdown
+TimeoutStartSec=15s
+
+[Install]
+WantedBy=shutdown.target

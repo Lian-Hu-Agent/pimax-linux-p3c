@@ -1,0 +1,172 @@
+# Build and publish one release of the public mirror.
+#
+# This repository is a *release mirror*: its commits are snapshots written by
+# scripts/publish-github.sh on the private Gitea server, one commit per release, whose diff is
+# everything that changed since the previous release. Nothing is developed here, so the only event
+# worth reacting to is a release tag.
+#
+# The notes are the annotated tag's own message (written when the tag was created in Gitea), so the
+# release description is authored once, in the private repository, and travels with the tag.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build (for example v0.2.1)
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  gate:
+    name: Release gate (build, self-test, links, identifiers)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config git python3 \
+            libpipewire-0.3-dev qt6-base-dev librsvg2-dev libgl1-mesa-dev
+
+      # The gate is the same script a local release runs: two compilers, the self-test, the markdown
+      # links and the hardware-identifier scan. The identifier scan matters more here than anywhere
+      # else - this is the tree that gets published.
+      - name: Run the release gate
+        run: ./scripts/check.sh --no-static
+
+  build:
+    name: Build the release binaries
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config git \
+            libpipewire-0.3-dev qt6-base-dev librsvg2-dev libgl1-mesa-dev
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+
+      - name: Build
+        run: cmake --build build --target dist --parallel "$(nproc)"
+
+      - name: Self-test
+        run: ./build/pimax-probe selftest
+
+      # The tarball is laid out so the repository's own installer works on it without a compiler:
+      # `./scripts/install.sh --no-build` reads build/pimax, build/pimax-probe and build/pimax-control,
+      # which is exactly what is staged here.
+      - name: Package
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          name="pimax-linux-${version}-linux-x86_64"
+          stage="stage/${name}"
+          mkdir -p "$stage/build" "$stage/scripts" "$stage/docs"
+
+          cp -a build/pimax "$stage/build/pimax"
+          cp build/pimax-probe "$stage/build/pimax-probe"
+          if [[ -f build/pimax-control ]]; then cp build/pimax-control "$stage/build/pimax-control"; fi
+
+          # The installer (and the systemd units it installs) live here.
+          cp scripts/install.sh scripts/pimax-apps.sh scripts/99-pimax.rules \
+             scripts/99-pimax-edid.rules scripts/99-pimax-tobii.rules \
+             scripts/99-pimax-nvidia.conf scripts/pimax-edid-fix.service \
+             scripts/pimax-shutdown.service "$stage/scripts/"
+          chmod +x "$stage/scripts/install.sh" "$stage/scripts/pimax-apps.sh"
+          cp -a docs/. "$stage/docs/"
+          cp README.md LICENSE CHANGELOG.md "$stage/"
+
+          {
+            printf 'Pimax Crystal on Linux %s - prebuilt binaries\n' "$version"
+            printf '=======================================================\n\n'
+            printf '   ./scripts/install.sh --no-build\n\n'
+            printf 'Nothing is compiled: the driver, the probe and the control panel in build/ are the\n'
+            printf 'release binaries. Everything else is documented in README.md and docs/.\n'
+          } > "$stage/INSTALL.txt"
+
+          mkdir -p dist
+          tar -C stage -cJf "dist/${name}.tar.xz" "$name"
+          ( cd dist && sha256sum "${name}.tar.xz" > "${name}.tar.xz.sha256" )
+          ls -l dist
+
+      - name: Upload the tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-binaries
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish the GitHub release
+    needs: [gate, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download the tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-binaries
+          path: dist
+
+      - name: Extract the release notes from the tag
+        run: |
+          set -euo pipefail
+          git fetch --tags --force --quiet || true
+          if git rev-parse --verify --quiet "refs/tags/${TAG}" >/dev/null; then
+            git for-each-ref --format='%(contents)' "refs/tags/${TAG}" | sed -e '/./,$!d' > notes.md
+          fi
+          if [[ ! -s notes.md ]]; then
+            # A lightweight tag (or a dispatch without one): fall back to the changelog section.
+            version="${TAG#v}"
+            awk -v v="$version" '
+              $0 ~ "^## " && index($0, v) { found = 1; next }
+              found && /^## / { exit }
+              found { print }
+            ' CHANGELOG.md > notes.md
+          fi
+          if [[ ! -s notes.md ]]; then
+            printf 'Release %s.\n' "${TAG#v}" > notes.md
+          fi
+          echo "--- notes ---"
+          cat notes.md
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          title="Pimax Crystal for Linux ${TAG#v}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --title "$title" --notes-file notes.md
+          else
+            gh release create "$TAG" dist/* --title "$title" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json url,assets --jq '"release: \(.url)\n" + (.assets[] | "  \(.name)  \(.size) bytes")'

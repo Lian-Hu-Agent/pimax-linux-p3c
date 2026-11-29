@@ -1,0 +1,31 @@
+{
+   "source": "pimax",
+   "applications": [
+      {
+         "app_key": "pimax.linux.control",
+         "launch_type": "binary",
+         "binary_path_linux": "bin/pimax-control",
+         "arguments": "",
+         "is_dashboard_overlay": true,
+         "is_autolaunch": true,
+         "strings": {
+            "en_us": {
+               "name": "Pimax Control"
+            }
+         }
+      },
+      {
+         "app_key": "pimax.linux.panel",
+         "launch_type": "binary",
+         "binary_path_linux": "bin/pimax-control",
+         "arguments": "--panel",
+         "is_dashboard_overlay": true,
+         "is_autolaunch": true,
+         "strings": {
+            "en_us": {
+               "name": "Pimax Settings"
+            }
+         }
+      }
+   ]
+}
