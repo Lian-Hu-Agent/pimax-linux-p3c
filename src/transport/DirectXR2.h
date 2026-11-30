@@ -68,8 +68,10 @@ public:
         float qx = 0, qy = 0, qz = 0, qw = 0;
         float wx = 0, wy = 0, wz = 0; // rad/s
         float ax = 0, ay = 0, az = 0; // gravity-removed linear acceleration (m/s^2)
-        // The triple at 0x09 (duplicated at 0x25) is POLYMORPHIC, which is what made it so
-        // hard to pin down. Measured on hardware in both modes:
+        // The triple at 0x09 is POLYMORPHIC, which is what made it so
+        // hard to pin down. (The triple at 0x25 is a different field that happens to agree
+        // with it in ~38% of samples - PROTOCOL.md §4 - and is not decoded.) Measured on
+        // hardware in both modes:
         //   - VST on, SLAM stopped: a world-fixed direction, sd 0.0001 across a session -
         //     gravity, exactly as the original notes said;
         //   - VST off, SLAM running: the headset's POSITION in the tracking map, in metres,
@@ -120,13 +122,12 @@ public:
         // exactly 0 when released. Before this, both axes were published as a hardcoded zero.
         int8_t stickX = 0;     // + right
         int8_t stickY = 0;     // + up
-        // Bytes 57 and 58: trigger and grip travel. They read 0 until the control moves and
-        // then 255 - there is no intermediate ramp anywhere in the 1024 bytes we receive,
-        // which is likely because the packet declares 1172 bytes and the analog part is in
-        // the 148 we cannot read. Published as a 0 or 1 value, and as a click past halfway.
+        // Bytes 0x39 and 0x3A: trigger and grip travel. They ramp continuously, and the driver
+        // publishes them as an analog 0..1 scalar plus a click past halfway (see CONTROLLERS.md;
+        // an earlier note here claimed they only read 0 or 255, which was a capture artefact).
         uint8_t trigger = 0;
         uint8_t grip = 0;
-        uint8_t battery = 0;   // byte 61, percent
+        uint8_t battery = 0;   // byte 0x3D, percent
         uint8_t type = 0;      // full report type byte, for diagnostics
     };
 
@@ -198,14 +199,14 @@ public:
     bool latestImu(ImuSample &out, uint64_t *sequence = nullptr) const;
     bool latestRawMotion(RawMotionSample &out, uint64_t *sequence = nullptr) const;
     bool latestStatus(uint32_t &word, uint64_t *sequence = nullptr) const;
-    // Raw nose-cavity proximity byte from the telemetry report. Active-low on
-    // this hardware, so a blocked sensor reads 0. Interpretation (and the
-    // debounce) live in the driver; this only forwards the byte.
-    bool latestPresence(uint8_t &value, uint64_t *sequence = nullptr) const;
-    // The headset's own on-head conclusion, byte 0x6e of the telemetry record. Distinct from the raw
-    // proximity sensor at 0x89: the firmware debounces that sensor and this is the result, so it is
-    // quiet while worn and drops immediately on removal. Measured, not assumed - see
-    // docs/EYE-TRACKING.md.
+    // The headset's Android screen on/off state, byte 0x89 of the telemetry record. It is NOT a
+    // sensor and NOT the nose-cavity proximity reading: `notifyScreenState` in libVrWiredMode.so
+    // stores it from the Java service, and a live capture changed it exactly when the screen went
+    // off and on (docs/PROTOCOL.md). Diagnostics only.
+    bool latestScreenState(uint8_t &value, uint64_t *sequence = nullptr) const;
+    // The headset's on-head conclusion, byte 0x6e of the telemetry record, 1 = worn. Written by
+    // `notifyPsensorChange` (gProximity = "the P-sensor reports 0") in libVrWiredMode.so, so it is
+    // the headset's own answer and the only wear signal the driver uses. See docs/PROTOCOL.md.
     bool latestOnHead(uint8_t &value, uint64_t *sequence = nullptr) const;
 
     // Hardware rocker state from byte 0x8a of the telemetry report: 0 idle,
@@ -349,7 +350,7 @@ private:
     // word is exposed and interpretation lives in the driver.
     std::atomic<uint32_t> latestStatus_{0};
     std::atomic<uint64_t> statusSequence_{0};
-    // Proximity sensor byte carried by every telemetry report.
+    // Screen state byte carried by every telemetry report (0x89); see latestScreenState().
     std::atomic<uint8_t> presenceRaw_{0xFF};
     std::atomic<uint8_t> onHeadRaw_{0};
     std::atomic<uint8_t> buttonsRaw_{0};

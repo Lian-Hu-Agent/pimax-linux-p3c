@@ -21,7 +21,7 @@
 # (MIT, for the config reader) and the OpenVR SDK (BSD-3-Clause, headers and the client library).
 
 pkgname=pimax-linux
-pkgver=0.2.2
+pkgver=0.2.3
 pkgrel=1
 pkgdesc='SteamVR driver for the Pimax Crystal: display, 6DoF SLAM, controllers, eye tracking, audio'
 arch=('x86_64')

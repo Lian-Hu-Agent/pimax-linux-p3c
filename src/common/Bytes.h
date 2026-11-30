@@ -12,8 +12,12 @@
 #include <cstdint>
 #include <cstring>
 
-// Little-endian, unaligned field readers. The headset protocol is little endian
-// on the wire regardless of host; never reinterpret_cast a packet pointer.
+// Little-endian, unaligned field readers, for bytes that are not described by a layout struct and for
+// tests that check a layout against a hand-written offset. Reading a packet's fields goes through
+// src/transport/Layouts.h (packed views with static_assert'd offsets) rather than through these; the old
+// "never reinterpret_cast a packet pointer" rule was there to stop that being done carelessly, and the
+// assertions plus the single cast in layouts::wireView() are what replaced it. Keep these for tools and
+// for the selftest's second opinion, not for the decode path.
 namespace pimax {
 
 template <typename T> inline T readLE(const uint8_t *p) {

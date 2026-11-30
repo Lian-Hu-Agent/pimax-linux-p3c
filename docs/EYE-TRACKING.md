@@ -692,9 +692,10 @@ count as present for five seconds after they were last seen.
 The guide believes the headset is off only when the eyes have been gone for fifteen seconds **and**
 the on-head flag says not worn.
 
-That flag was worth the trouble: `0x89` (the raw sensor) was misread in both polarity and meaning, so
-the headset appeared worn long after it was set down, and the tracker churned through a
-resume/suspend cycle on the desk. See the measurement in `docs/PROTOCOL.md`.
+That flag was worth the trouble: byte `0x89`, once thought to be the sensor behind it, is the
+headset's Android **screen state** - so watching it made the headset look worn long after it was set
+down, and the tracker churned through a resume/suspend cycle on the desk. `0x6e` is the headset's own
+P-sensor conclusion, written by `notifyPsensorChange` in `libVrWiredMode.so`. See `docs/PROTOCOL.md`.
 
 The flag is trusted as-is, including when it says worn with the headset set down - because that case
 turned out to be a headset resting on a shirt with the sensor covered, which is exactly what a

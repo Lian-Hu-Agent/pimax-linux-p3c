@@ -94,27 +94,104 @@ A 1024-byte report, streamed continuously (~700–950 Hz) without prompting. Hea
 nibble is `0x1`.
 
 The field order below is not inferred from behaviour: it is read from the packer that produces
-it, `uploadHead()` in `libVrWiredMode.so`, which writes a
-`floatToBytes` call per field in this exact sequence.
+it, `uploadHead()` in `libVrWiredMode.so`, which writes a `floatToBytes` call per field in this
+exact sequence. The library decompiled is the one on this headset: the APK at
+`/system/priv-app-pc/PimaxVrWiredMode/PimaxVrWiredMode.apk` (the same file as
+`tmp/device/PimaxVrWiredMode.apk`, SHA-256 `207d9495…e1004e1`) ships
+`lib/arm64-v8a/libVrWiredMode.so`, SHA-256 `09cc45d9…8818f035`. Where a field was checked against
+the running headset that is said so; where it was only read out of the code that is said too.
 
-| Offset | Type | Struct field | Meaning |
+| Offset | Type | Source in the producer | Meaning |
 |---|---|---|---|
-| 0x00 | u8 | — | type/flags |
-| 0x01 | u64 | `[8]` | **sample timestamp**, ns (device monotonic clock) |
-| **0x09** | 3×f32 | `[4],[5],[6]` | **headset position**, metres, in the converted frame (see below). With VST **on** the same bytes carry a **gravity direction** instead — the field is polymorphic |
-| **0x15** | 4×f32 | `[0],[1],[2],[3]` | **orientation quaternion x, y, z, w** — already converted |
-| 0x25 | 3×f32 | `[0x20],[0x21],[0x22]` | a **different** triple, not a copy of `0x09` (they coincide in only ~38 % of samples) |
-| 0x31 | 3×f32 | `[0x24],[0x25],[0x26]` | **linear velocity**, m/s. Exactly zero while VST is enabled |
-| **0x3D** | 3×f32 | `[0xc],[0xd],[0xe]` | **angular velocity**, rad/s |
-| 0x49 | 3×f32 | `[0x10],[0x11],[0x12]` | uninterpreted |
-| 0x55 | 3×f32 | `[0x14],[0x15],[0x16]` | uninterpreted |
-| 0x61 | 3×f32 | `[0x18],[0x19],[0x1a]` | uninterpreted |
-| **0x6D** | u32 | — | **battery percent** (little-endian, ≤100 trusted) — but byte `0x6E` is also the on-head flag, so a worn sample can make this u32 exceed 100 and the driver rejects it. Treat battery as trustworthy only while off-head until the labelled capture in the cleanup plan resolves the overlap |
-| **0x72** | u64 | — | **second timestamp**, ns — ~1.55 ms later than `0x01`, i.e. the assembly/send time |
-| 0x6e | u8 | — | **on-head flag**, 1 = worn. The headset's own debounced answer |
-| 0x89 | u8 | — | raw proximity sensor (nose cavity). Noisy; use 0x6e instead |
-| **0x8A** | u8 | — | **volume rocker**: 0 idle, 1 vol down, 2 vol up, held while pressed |
-| 0x1F | u8 | — | headset volume level |
+| 0x00 | u8 | literal | `0x31` |
+| 0x01 | u64 | pos state `+0x20` | **sample timestamp**, ns (device monotonic clock) |
+| **0x09** | 3×f32 | `+0x10` | **headset position**, metres, in the converted frame (see below). With VST **on** the same bytes carry a **gravity direction** instead — the field is polymorphic |
+| **0x15** | 4×f32 | `+0x00` | **orientation quaternion x, y, z, w** — already converted |
+| 0x25 | 3×f32 | `+0x80` | **the same position again**, from a different stage of the headset's pipeline. Over 229 570 captured reports it tracks `0x09` at correlation 1.00000 and differs by at most 2.2 mm; the difference is not the position derivative, so it is neither a prediction nor a time-shifted copy. (The older note that the two agree in only ~38 % of samples was wrong.) |
+| 0x31 | 3×f32 | `+0x90` | **linear velocity**, m/s: correlation +0.98 with the numeric derivative of `0x09` over a moving capture. Exactly zero while VST is enabled |
+| **0x3D** | 3×f32 | `+0x30` | **angular velocity**, rad/s |
+| 0x49 | 3×f32 | `+0x40` | **angular acceleration**, rad/s², in the gyro's axes — see below. Zeroed by `uploadHeadSelfSlam()`. A working label from the correlations, not a name read out of Pimax's software |
+| 0x55 | 3×f32 | `+0x50` | **the same angular acceleration, scaled by 30.8** — `0x55 = 30.8 × 0x49`, R² 0.985 |
+| 0x61 | 3×f32 | `+0x60` | **angular jerk**, the time derivative of `0x55` |
+| **0x6D** | u8 | `hmdBatteryLevel` | **battery percent**, one byte, 0..100. It is a field of its own, not the first byte of a u32 and not related to `0x6E`: reading four bytes from here folded the wear flag in as bits 8..15, so a worn sample decoded as 256 + percent. `pimax-probe selftest` now fails if the two are ever merged again |
+| **0x6E** | u8 | `gProximity` | **on-head flag**, 1 = worn. Written by `notifyPsensorChange`, which stores `(psensor == 0)` — the headset's own conclusion, not a raw sensor |
+| 0x6F | u16 | unnamed global | Always 0: nothing in this library writes it |
+| 0x71 | u8 | unnamed global | Unidentified; 3 and 0 observed in different sessions |
+| **0x72** | u64 | clock + bias | **second timestamp**, ns — ~1.55 ms later than `0x01`, i.e. the assembly/send time |
+| 0x7A | f16 | `gIPD` (via the same float→half converter) | **interpupillary distance in millimetres, as an IEEE binary16**. A live capture read `0x5446` = 68.375 mm while the `0x1B` exchange answered 68.406 mm - one half-float step apart. So the IPD is in every telemetry frame and needs no request/response |
+| 0x7C | u16 | pos state `+0x6c` | the service's `tracking_state` (4 observed while tracking) |
+| 0x7E | u16 | pos state `+0x6e` | `tracking_warning_flags` |
+| 0x80 | f32 | pos state `+0x74` | `pose_quality`, 1.0 while the pose is good |
+| 0x84 | i32 | `gVolumeCurr` | the headset's Android media volume, 0..100. Verified against `notifyVolumeChange` in logcat: the byte read 33 and 73 exactly when the service logged those values |
+| 0x88 | u8 | `gLensType` | lens type |
+| 0x89 | u8 | `gScreenState` | the headset's **Android screen on/off state**, not a sensor. Verified: it changed 1→0→1 exactly when `notifyScreenState` logged 0 then 1 during a `KEYCODE_POWER` toggle |
+| **0x8A** | u8 | key globals | **volume rocker**: bit 0 vol down, bit 1 vol up, bit 2 double-tap, held while pressed |
+| 0x8B | i32 | `gLensNewType` | `notifyLensNewType`; 34 observed on the Crystal OG |
+| 0x8F | u16 | `gRuntimeNeedRestart` | the headset asks the runtime to restart |
+| 0x91..0xFF | — | — | zero: `uploadHead()` zero-fills a 0x100 buffer and stops writing at 0x90 |
+
+The struct-field column above is the `sxr_hmd_pos_state_private` that `uploadHead()` fills the
+leading fields from; the named globals are the ones the same function reads. The whole tail is
+written by one function, `uploadHead()` at `0x22c338` (unbased) in `libVrWiredMode.so`.
+
+`uploadHeadSelfSlam()` is the SLAM-on-device variant of the same packet and fills some middle
+fields from different struct members (`0x25` ← `+0x44`, `0x31` ← `+0x5c`, `0x3D` ← `+0x38`) and
+writes zero to `0x49`, `0x55`, `0x61`, `0x7C`, `0x7E`, with `pose_quality` hardcoded to 1.0. So the
+middle triples are polymorphic across modes, like `0x09`, and only the fields the driver reads
+should be trusted.
+
+### `0x49`, `0x55` and `0x61` are angular acceleration, a scaled copy, and its derivative
+
+They look like three vectors of something, and they are — but not three points, and not positions of
+anything. Three tests rule that out on 6 984 still-desk and 20 250 moving reports:
+
+- rotating each vector into the world frame with the quaternion leaves its spread unchanged
+  (`0x55` standard deviation 6.97 in body axes against 6.64 in world axes on a still headset), so
+  they are not world-anchored;
+- they are not constant in body axes either, so they are not fixed points on the headset;
+- and their statistics are identical whether the headset sits on a desk or is being carried
+  (`0x49` sd 0.225 against 0.249), which no physical sensor reading would be.
+
+What they do track is the **derivative of the gyro**:
+
+```
+0x49  each component against d(0x3D)/dt   correlation +0.80, slope 1.2 with a ±4-sample difference
+0x55  = 30.8 × 0x49                        R² 0.985, residual 12-19 % of the field's own sd
+0x61  = k × d(0x55)/dt                     k = 1.01-1.03, R² 0.63-0.69, lag-1 autocorrelation -0.02
+```
+
+So `0x49` is angular acceleration in rad/s², `0x55` is the same quantity a second time through a
+different differentiator (the 30.8 gain is unexplained — it is not a unit conversion either way
+round), and `0x61` is its derivative, which is why `0x61` is white while `0x55` still has a lag-1
+autocorrelation of 0.67. The residual on the 30.8 relation is the signature of two noisy
+differentiators rather than one value copied twice.
+
+Nothing in the driver reads them: OpenVR has no angular-acceleration property, and the values are
+dominated by the differentiator's own noise at the telemetry rate. **Pimax's own PC runtime does not
+read them either, so the names above are a working label from those correlations, not a name
+confirmed in Pimax's software.** Checked in the Pimax Play 1.43 runtime (Windows install trees kept
+at `~/rea-work/Pimax/PimaxPlay` and `~/rea-work/Pimax/Runtime`):
+
+- `PiPlayService.exe` is the older of the two services and ships its PDB. `piservice.json` declares
+  `"hid_packet_size": 65`, `HidService::EventDataChange` (`0x1401e7350`) works on 65-byte feature
+  reports, and the concrete handlers are auth, permissions, activation, OTA and controller
+  calibration. It never sees a 1024-byte `0x31` record.
+- `pi_server.exe` owns the HID in the current runtime (`hid_read(..., 0x400)`, `DriverXR2 read hid
+  failed:`), but its HMD-data parser `FUN_1400a1090` reads a *different* packet: it rejects unless
+  `report[1] == 8` and the type byte is `>= 0x30`, then takes int16 pairs at `0x0B..0x30` and one
+  float at `0x2C` scaled by `1/100`. Nothing at `0x09`, `0x15` or `0x3D` as float32.
+- The `0x19` path described above is intact — `FUN_1400b9c70` stores the payload's first u32 at
+  `+0x8F0` and takes bit 23 for `proximityPresent: ` — so this is the same dispatcher as everywhere
+  else in this document; the float record simply has no consumer next to it.
+
+That fits the data rather than contradicting it: `TrackedDevicePose_t` and `VRControllerState_t`
+carry no angular acceleration, so a PC runtime has nowhere to publish one. The three triples exist
+because the headset packs its whole `sxr_hmd_pos_state_private` into the record, not because the
+host asks for them. Confirming the *name* therefore means reading Qualcomm's pose-state producer or
+the headset's own filter: `com.pimax.vrservice` feeds QVR through `SetExternalSensorDataFormat`, and
+`libpimax_predict.pi.so` carries `pimax::predict::OneEuroFilter::setDerivateCutoff`, i.e. it
+differentiates. `uploadHeadSelfSlam()` zeroes all three, so they belong to the external-IMU path
+alone.
 
 ### The headset converts its pose before sending it
 
@@ -144,23 +221,28 @@ of the controller placement problems recorded in `CONTROLLERS.md`.
 | `0x01` sample timestamp | **no** — the parser reads `0x72` instead | — |
 | `0x09` map position (SLAM on) / gravity direction (VST on) | yes (`mapX/Y/Z`, `gx/gy/gz`) | headset position when SLAM runs; fallback integration otherwise |
 | `0x15` quaternion | yes | headset attitude |
-| `0x25` second triple | **no** | — |
+| `0x25` second position | **no** | — (a duplicate of `0x09`; nothing to gain) |
 | `0x31` velocity | yes (`px/py/pz`) | dead reckoning fallback, controller velocity sanity |
 | `0x3D` angular velocity | yes | published as `vecAngularVelocity` |
-| `0x49`,`0x55`,`0x61` | **no** | — |
+| `0x49`,`0x55`,`0x61` | **no** | angular acceleration, a scaled copy of it, and jerk — nothing consumes them, in this driver or in Pimax's PC runtime |
 | `0x6D` battery | yes | battery property |
 | `0x72` second timestamp | yes | sample timing/prediction |
-| `0x6e` on-head | yes | worn state, presence, panel standby |
-| `0x89` proximity | diagnostics only | raw sensor; stays 1 for ~11 s after removal |
+| `0x6e` on-head | yes | worn state, presence, panel standby. **The only wear signal** |
+| `0x7A` IPD | no | the millimetre value comes from the `0x1B` exchange |
+| `0x7C`,`0x7E`,`0x80` tracking state, warning flags, pose quality | no | diagnostics, not needed for the pose |
+| `0x84` volume | no | — |
+| `0x89` screen state | log only | the driver logs it beside the wear transition |
 | `0x8A` rocker | yes | volume |
-| `0x1F` volume level | yes (probe) | diagnostics |
+| `0x8B`,`0x8F` lens type, restart request | no | — |
 
-The four unread areas are `0x01` (superseded by `0x72`), `0x25`, and the three uninterpreted
-triples at `0x49`/`0x55`/`0x61`.
+Unread bytes, and why: `0x01` is superseded by `0x72`; `0x25` is the same position again; `0x6F` is
+always zero; `0x71` is unidentified; `0x49`/`0x55`/`0x61` are angular acceleration and two derived
+quantities, with no OpenVR property to publish them to; `0x91`..`0xFF` are zero by construction.
 
-**There is no accelerometer in this report.** The three floats at `0x31` read
-`(0,0,0)` in every sample, in every capture, including ones taken while the headset
-was being moved through known attitudes. Gravity fusion has nothing to work with
+**There is no accelerometer in this report.** The three floats at `0x31` are the
+**velocity**, and they read `(0,0,0)` while VST is enabled - the XR2 cannot run its own
+SLAM and stream the cameras at the same time - in every capture, including ones taken while
+the headset was being moved through known attitudes. Gravity fusion has nothing to work with
 here - which turned out not to matter, because the orientation that *is* present
 comes from inside the headset already gravity-referenced (QVR's Mahony AHRS).
 
@@ -170,6 +252,10 @@ and its derivative matches the gyro triple with correlations +0.9997 / +0.9967 /
 mapping. Isolated yaw/pitch/roll episodes map to `0x41`/`0x3D`/`0x45`.
 
 The driver validates `|q|²` in `[0.5, 1.5]` and drops malformed reports.
+
+Every offset in this section is asserted at compile time in `src/transport/Layouts.h`, which is where the
+decode reads its fields from; this table and that header are meant to say the same thing, and
+`pimax-probe selftest` fails if they stop agreeing.
 
 ## 5. Controller announcement `0x36`
 
@@ -1344,8 +1430,8 @@ up on its own.
 The volume rocker arrives as **one byte at offset `0x8A`** of every `0x31` report,
 held for as long as a button is down: `0` idle, `1` volume down, `2` volume up.
 Found by capturing while pressing them and looking for bytes that change a handful
-of times: five bursts of `2` and three of `1`, matching the presses. `0x1F` steps
-down in step with the down-presses, so the headset acts on them locally as well.
+of times: five bursts of `2` and three of `1`, matching the presses. The volume level
+at `0x84` steps down in step with the down-presses, so the headset acts on them locally as well.
 
 The driver decodes this into `DirectXR2::latestButtons()` and publishes it as HMD
 input components, but SteamVR's generic HMD bindings only bind `/user/head/proximity`
@@ -1353,101 +1439,64 @@ input components, but SteamVR's generic HMD bindings only bind `/user/head/proxi
 yet. Driving the UI needs a virtual controller with an aim pose, not an HMD component.
 
 
-### Correction: 0x89 is the raw sensor, 0x6e is the answer
+### Correction: 0x6e is the wear flag, 0x89 is the screen, and neither is a raw sensor
 
-`0x89` was found by covering the nose-cavity sensor while the headset lay still - a test that never
-involved actually wearing it. A labelled capture (15 s on a desk, 25 s worn, then removed) shows what
-each byte really does:
+An early note read `0x89` as an active-low nose-cavity sensor, found by covering the sensor while
+the headset lay still. The byte does change under that test, but it is not the sensor: the producer
+of the record says what it is, and the running headset confirms it.
+
+`libVrWiredMode.so` writes both bytes from JNI callbacks that the headset's Java service invokes:
 
 ```
-0x89:  00 x4   01 x7   00 x18   01 x45   00 x21     <- four transitions, false triggers
-0x6e:  00 x29          01 x34           00 x32      <- exactly one on, one off
+notifyPsensorChange(float p):  gProximity = (p == 0.0)      ->  byte 0x6e
+notifyScreenState(int state):  gScreenState = state         ->  byte 0x89
 ```
 
-`0x6e` is 0 on a desk, 1 for exactly the worn interval, and returns to 0 the moment the headset comes
-off. `0x89` stays 1 for about eleven seconds after removal, and also reports 1 while the headset is
-merely being moved. So `0x6e` is the firmware's debounced conclusion drawn from `0x89`, and it is the
-one to use.
+- **`0x6e` is the wear flag.** It is the headset's own conclusion from its P-sensor, `1` = worn,
+  and it is the byte the driver latches on. A labelled capture (15 s on a desk, 25 s worn, then
+  removed) shows it `0` on a desk, `1` for exactly the worn interval, `0` immediately on removal —
+  one transition each way.
+- **`0x89` is the headset's Android screen on/off state.** A live capture changed it `1 -> 0 -> 1`
+  exactly when `notifyScreenState` logged `0` and `1` for a `KEYCODE_POWER` toggle, and it read `1`
+  whenever the screen was on regardless of what the nose cavity saw. The label "raw sensor that
+  stays 1 for ~11 s after removal" was the screen going to sleep a while after the headset came
+  off, and "false-triggers when moved" was the screen waking again.
 
-Its polarity is also the opposite of what was assumed: **1 means worn**, not "blocked".
+Its polarity is worth stating because it is easy to invert twice: **`0x6e` is `1` when worn.**
 
-To reproduce the measurement, `touch /tmp/pimax-presence-dump` and the driver appends one whole
-telemetry record per second to `/tmp/pimax-presence-dump.txt` as hex.
+`pimax-probe wear [seconds]` prints only debounced transitions of `0x6e`, which is the quickest way
+to re-check on other firmware:
 
-**It is a nose-cavity sensor, not a head detector.** Resting the headset on fabric that covers the
+```
+[   0.32s] byte=0x00 worn=no
+[  12.10s] byte=0x01 worn=YES
+```
+
+**It is a proximity sensor, not a head detector.** Resting the headset on fabric that covers the
 sensor reads as worn, correctly, because that is what the sensor measures. When the flag appeared
 "stuck" at worn with the headset set down, the headset was lying on a shirt. No firmware fault, and
 nothing to work around in software: the two inputs are eyes and this flag, and the flag is trusted.
 
-## Wearer / proximity sensor (SOLVED: byte 0x89 of the telemetry report)
+**`pi_server`'s wearer path is inert on this unit.** The Windows runtime dispatches on the envelope
+type byte and `case 0x19` stores the payload's first u32 at `+0x8f0`, then `FUN_1400ba3fb` takes bit
+23 of it and logs `proximityPresent: `. All three Windows captures contain **zero** inbound `0x19`
+reports, and a 90 s Linux sniff saw only the telemetry stream, so that flag never leaves its
+initialised value. Two further `proximity: ` log sites read a parsed struct field at `+0x31` / `+0x79`
+— offset -1 from the raw report, i.e. report `0x89` — under a different name, which is the same
+screen byte this document just renamed. Do not restate the `0x19` / bit-23 mapping as fact.
 
-The Crystal has a proximity sensor in the nose cavity. It is reported as **one
-byte at offset `0x89` in every `0x31` telemetry report**, and it is
-**active-low**: `0x01` when nothing is in front of it, `0x00` when the cavity is
-blocked.
+### How the driver uses the wear flag
 
-### How it was found
+`ProximityConfig` in `src/driver/Config.h` holds `enabled` and `unwearSeconds` only. Which byte is
+read is not configurable and has not been since the offset/invert/debounce keys were removed: the
+flag is `0x6e`, the polarity is `1` = worn, and both were measured.
 
-Covering the sensor while the headset lay completely still produced a clean
-single-byte change. Two independent cover/uncover runs agree, and two periods
-that are equally still (gyro RMS 0.024, |accel| ~0) show opposite values, which
-rules out motion or drift as the cause:
+SteamVR is fed the standard way: `Prop_ContainsProximitySensor_Bool` plus a boolean `/proximity`
+component updated through `VRDriverInput()`, which makes it blank the display and park the
+compositor when the headset comes off.
 
-| period | still? | `0x89` |
-|---|---|---|
-| 90-124 s | yes, untouched | `0x01` |
-| 62.2-65.2 s | yes, during the test | `0x00` |
-| 128-140 s | yes, sensor covered | `0x00` |
-
-A byte-for-byte diff of the whole 1024-byte record between the untouched and
-covered states shows **only `0x89` differs** - the neighbouring bytes (`0x84`,
-`0x88`, `0x8b`, `0x8f`) are constant either way, so this is not a block of
-status that shift around it.
-
-`pimax-probe wear [seconds]` prints only transitions, which is the quickest way
-to re-check on other firmware:
-
-```
-[   0.32s] byte=0x01 worn=no
-[  12.10s] byte=0x00 worn=YES
-```
-
-### Why Pimax's own path is not the one to copy
-
-The Windows runtime reads the wearer flag somewhere else entirely:
-
-- `pi_server` dispatches reports on the envelope's type byte and `case 0x19`
-  stores the first u32 of the payload into `+0x8f0`.
-- `FUN_1400ba3fb` then computes `*(param_1 + 0x8fc) = (*(uint *)(param_1 + 0x8f0)
-  >> 0x17) & 1` - bit 23 - and logs it as `proximityPresent: `.
-- **That report never arrives.** All three Windows captures contain **zero**
-  inbound reports whose first byte is `0x19`, under any transfer status, and a
-  90 s Linux sniff saw only the telemetry stream. The host-side flag therefore
-  sits at its initialised value for the whole session, which is consistent with
-  Pimax Play using the Tobii eye tracker for its "is it worn / is it seated
-  correctly" guidance instead.
-- Two further `proximity: ` log sites read a *parsed* struct field (`+0x31` for
-  one device family, `+0x79` for another). That struct is offset -1 from the raw
-  report, so `+0x88` there is report `0x89` - the same status block we use, just
-  consumed as a 16-bit field under a different name.
-
-So the sensor is the same physical device; the wire field Pimax's decompiled code
-documents is not the one this firmware actually populates. Do not restate the
-`0x19` / bit-23 mapping as fact - it is inert on this unit.
-
-### How the driver uses it
-
-`ProximityConfig` in `src/driver/Config.h`: `offset` (default `0x89`), `invert`
-(default `true`, i.e. active-low), `debounceMs` (default 250). The transport only
-forwards the byte; interpretation lives in the driver.
-
-SteamVR is fed the standard way: `Prop_ContainsProximitySensor_Bool` plus a
-boolean `/proximity` component updated through `VRDriverInput()`, which makes it
-blank the display and park the compositor when the headset comes off.
-
-The debounce exists because a single stray report while the headset is being put
-on must not blank the display mid-session; the value has to hold for
-`debounceMs` before it is published.
+The wear latch itself needs both inputs clear for `unwearSeconds` because a single stray report
+while the headset is being put on must not blank the display mid-session.
 
 ## Screen power (standby) - solved
 
@@ -1489,7 +1538,7 @@ Reverse-checked rather than inferred, after a motion capture contradicted an ear
 
 | type | rate | what it carries |
 |---|---|---|
-| `0x31` | ~670 Hz | quaternion at `0x15`, gyro at `0x3D`, gravity *direction* at `0x09` (duplicated `0x25`), proximity at `0x89`, timestamps at `0x01` and `0x72` |
+| `0x31` | ~670 Hz | quaternion at `0x15`, gyro at `0x3D`, position/gravity at `0x09` (repeated at `0x25`), velocity at `0x31`, wear flag at `0x6E`, timestamps at `0x01` and `0x72` |
 | `0x72` / `0x52` | ~295 Hz | same family; a unit-length vector at `0x15` and three floats at `0x09`. The two type bytes differ by exactly `0x20`, which is a flag bit, not a different message |
 | `0x42` | ~40 Hz | infrequent status, same family as above |
 | `0x1B` / `0x2B` | on demand | IPD read reply / IPD write |
@@ -1812,15 +1861,20 @@ a flat battery.
 | offset | field |
 |---|---|
 | 1 | device timestamp, u64 ns |
-| 5 | u32, always 1172 |
+| 5 | upper dword of the same timestamp, not a length (see [CONTROLLERS.md](CONTROLLERS.md)) |
 | 9 | position x, y, z (f32, metres) |
 | 21 | orientation x, y, z, w (f32, unit quaternion) |
-| 37..56 | denormal garbage, not data - consistently nonzero low bytes reading as ~0.0 |
-| 55, 56 | joystick X and Y, signed 8-bit, 0 = centre, + = right / + = up |
-| 57, 58 | trigger and grip travel, analog (measured ramps 0 -> 0x5A -> 0xFF) |
-| 59 | button bits: `0x01` A/X, `0x02` B/Y, `0x04` menu, `0x08` joystick click, `0x40` Pimax "pi" |
-| 60 | touch bits: `0x01` A/X, `0x02` B/Y, `0x08` joystick, `0x10` trigger, `0x20` grip, `0x40` Pimax "pi" |
-| 61 | battery percent (100 while charged) |
+| 0x25, 0x2B, 0x31 | three vectors, 3 x f16 each - **IEEE half floats**, not integers; see [CONTROLLERS.md](CONTROLLERS.md) |
+| 0x37, 0x38 | joystick X and Y, signed 8-bit, 0 = centre, + = right / + = up |
+| 0x39, 0x3A | trigger and grip travel, analog (measured ramps 0 -> 0x5A -> 0xFF) |
+| 0x3B | button bits: `0x01` A/X, `0x02` B/Y, `0x04` menu, `0x08` joystick click, `0x40` Pimax "pi" |
+| 0x3C | touch bits: `0x01` A/X, `0x02` B/Y, `0x08` joystick, `0x10` trigger, `0x20` grip, `0x40` Pimax "pi" |
+| 0x3D | battery percent (100 while charged) |
+| 0x3E | grip force, i32, low 16 bits (full scale ~32768) |
+| 0x42 | a fourth 3 x f16 vector |
+
+The old "`37..56` denormal garbage, not data" row was the three half-float vectors above, read as
+`f32`: pairs of half-float bit patterns make tiny denormals, which is why they looked like noise.
 
 Bit meanings were established by pressing one control at a time with the controller
 lying still, then matching the byte transitions to the stated sequence, and the touch

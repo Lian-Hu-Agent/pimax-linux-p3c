@@ -199,11 +199,10 @@ struct DeviceConfig {
     int reconnectIntervalMs = 2000;
 };
 
-// Wearer detection. The Crystal carries a proximity sensor in the nose cavity.
-// It is reported as one byte in every telemetry (0x31) report - offset 0x89 -
-// and it is active-low: 0x01 when nothing is in front of it, 0x00 when the
-// cavity is blocked. Verified by covering the sensor while the headset lay
-// still: nothing else in the 1024-byte record changes with it.
+// Wearer detection. The Crystal's proximity sensor is reported as one byte in every telemetry
+// (0x31) report - offset 0x6e - and 1 means worn. It is the headset's own conclusion, written by
+// notifyPsensorChange in libVrWiredMode.so; byte 0x89 beside it is the headset's Android screen
+// state and not a sensor at all (docs/PROTOCOL.md).
 struct DisplayLinkConfig {
     // On reconnect, wait for the headset's DisplayPort output to be enabled and lit before
     // reporting the HMD as present. Reporting early makes SteamVR re-initialise its display

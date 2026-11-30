@@ -1083,23 +1083,23 @@ void HeadsetDevice::updateBattery(double now) {
 }
 
 void HeadsetDevice::updateProximity() {
-    // Which bytes to read is not configurable: 0x6e is the firmware's own debounced conclusion and
-    // 0x89 is the noisy sensor behind it, both fixed offsets in this record. The old "offset" key
-    // could only disable this function while claiming to select a byte, which it never did.
+    // Which bytes to read is not configurable: 0x6e is the headset's on-head flag, a fixed offset in
+    // this record. The old "offset" key could only disable this function while claiming to select a
+    // byte, which it never did.
 
-    // Byte 0x6e is the headset's own on-head conclusion; 0x89 is the raw proximity sensor it is
-    // derived from. Measured over a labelled wear/remove sequence: 0x6e is 0 on a desk and 1 for
-    // exactly the worn interval, while 0x89 stays 1 for about eleven seconds after removal and also
-    // false-triggers when the headset is merely moved. The firmware already debounces the sensor, so
-    // use its answer and keep the raw byte for the log.
+    // Byte 0x6e is written by `notifyPsensorChange` in libVrWiredMode.so - 1 when the headset's own
+    // P-sensor callback says "near" - and is 0 on a desk and 1 for exactly the worn interval. Byte
+    // 0x89 is NOT the sensor behind it: it is the headset's Android screen on/off state (see
+    // docs/PROTOCOL.md), which is why a labelled capture saw it lag removal by ~11 s and move when the
+    // headset did. It is kept for the log only.
     uint8_t raw = 0;
     uint64_t seq = 0;
     if (!xr_.latestOnHead(raw, &seq) || seq == proximityStatusSeq_) {
         return;
     }
     proximityStatusSeq_ = seq;
-    uint8_t rawSensor = 0;
-    xr_.latestPresence(rawSensor, nullptr);
+    uint8_t screenState = 0;
+    xr_.latestScreenState(screenState, nullptr);
 
     // 1 is worn. Not configurable: this was measured against a labelled wear/remove capture (see
     // docs/PROTOCOL.md), and a polarity switch in a config file can only ever be set wrong once and
@@ -1124,7 +1124,7 @@ void HeadsetDevice::updateProximity() {
     } else {
         wornSince_ = 0.0;
     }
-    PMX_INFO("on-head: byte 0x6e=%02x -> worn=%d (raw proximity 0x89=%02x)", raw, state, rawSensor);
+    PMX_INFO("on-head: byte 0x6e=%02x -> worn=%d (screen state 0x89=%02x)", raw, state, screenState);
     // Deliberately not published as user presence: this sensor reports "worn" for long stretches on
     // a desk and "not worn" while being worn, and SteamVR reacts to the flag by blanking and
     // unblanking the panels. Presence is derived in updatePresence() instead.

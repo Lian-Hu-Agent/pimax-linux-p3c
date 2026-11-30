@@ -26,6 +26,7 @@
 #include "../edid/EdidPatch.h"
 #include "../transport/DirectXR2.h"
 #include "../transport/HidRaw.h"
+#include "../transport/Layouts.h"
 
 #include <atomic>
 #include <cerrno>
@@ -769,6 +770,96 @@ int cmdSelftest(const std::string &configPath) {
         std::setlocale(LC_NUMERIC, saved.c_str());
         check(!localeChanged || std::abs(parsed - 69.1234) < 1e-9,
               "numbers parse the same under a comma-decimal locale", parsed, 69.1234);
+    }
+
+    // The wire layouts have to read exactly the bytes the hand-written offsets did. A synthetic
+    // record with a different byte in every position, compared field by field against readLE at
+    // the offsets docs/PROTOCOL.md and docs/CONTROLLERS.md print: a member that moved, or a
+    // static_assert relaxed instead of the struct fixed, shows up here as a mismatch.
+    {
+        alignas(8) uint8_t record[1024];
+        for (size_t i = 0; i < sizeof record; ++i) {
+            record[i] = static_cast<uint8_t>(i * 37 + 11);
+        }
+        const auto &t = pimax::layouts::wireView<pimax::layouts::Stream31>(record);
+        int mismatches = 0;
+        auto expectF32 = [&](float got, size_t offset) {
+            if (got != pimax::readF32(record + offset)) ++mismatches;
+        };
+        for (int i = 0; i < 3; ++i) expectF32(t.posOrGravity[i], 0x09 + i * 4);
+        for (int i = 0; i < 4; ++i) expectF32(t.quat[i], 0x15 + i * 4);
+        for (int i = 0; i < 3; ++i) expectF32(t.velocity[i], 0x31 + i * 4);
+        for (int i = 0; i < 3; ++i) expectF32(t.gyro[i], 0x3D + i * 4);
+        if (t.timestampNs != pimax::readU64(record + 0x72)) ++mismatches;
+        if (t.batteryPercent != record[0x6D]) ++mismatches;
+        if (t.proximity != record[0x6E]) ++mismatches;
+        if (t.screenState != record[0x89]) ++mismatches;
+        if (t.keys != record[0x8A]) ++mismatches;
+        if (t.volume != pimax::readI32(record + 0x84)) ++mismatches;
+        if (t.ipdHalf != pimax::readU16(record + 0x7A)) ++mismatches;
+        if (t.trackingState != pimax::readU16(record + 0x7C)) ++mismatches;
+        if (t.poseQuality != pimax::readF32(record + 0x80)) ++mismatches;
+        if (t.lensNewType != pimax::readI32(record + 0x8B)) ++mismatches;
+        if (t.runtimeNeedRestart != pimax::readU16(record + 0x8F)) ++mismatches;
+        check(mismatches == 0, "wire layout: telemetry view reads the documented offsets",
+              mismatches, 0);
+
+        // Battery and the wear flag are two independent fields, 0x6D and 0x6E. They were once read as
+        // one little-endian u32, which made a worn sample decode as 256 + percent and the driver throw
+        // every worn battery sample away. The invariant is that writing either byte moves only its own
+        // field, in both directions, so the two cannot quietly become one value again.
+        record[0x6D] = 77;
+        record[0x6E] = 1;   // worn, with a battery reading at the same time
+        const bool wornWithBattery = t.batteryPercent == 77 && t.proximity == 1;
+        record[0x6E] = 0;   // the wear flag moves; the battery must not
+        const bool batterySurvivesUnwear = t.batteryPercent == 77 && t.proximity == 0;
+        record[0x6D] = 12;  // and the other way round
+        const bool wearSurvivesBattery = t.batteryPercent == 12 && t.proximity == 0;
+        check(wornWithBattery && batterySurvivesUnwear && wearSurvivesBattery,
+              "wire layout: battery 0x6D and wear flag 0x6E are independent",
+              wornWithBattery && batterySurvivesUnwear && wearSurvivesBattery ? 0 : 1, 0);
+
+        // Halves are decoded, not reinterpreted as integers: 0x5468 is 70.5 mm and 0x5446 is
+        // 68.375 mm, the values a live headset put at 0x7A while the 0x1B exchange said 68.406.
+        const double ipd5458 = pimax::layouts::f16ToF32(0x5468);
+        const double ipd5446 = pimax::layouts::f16ToF32(0x5446);
+        check(std::abs(ipd5458 - 70.5) < 1e-4 && std::abs(ipd5446 - 68.375) < 1e-4,
+              "wire layout: binary16 fields decode to their measured values", ipd5458, 70.5);
+
+        const auto &c = pimax::layouts::wireView<pimax::layouts::Controller72>(record);
+        int controllerMismatches = 0;
+        if (c.timestampNs != pimax::readU64(record + 0x01)) ++controllerMismatches;
+        for (int i = 0; i < 3; ++i) {
+            if (c.position[i] != pimax::readF32(record + 0x09 + i * 4)) ++controllerMismatches;
+        }
+        for (int i = 0; i < 4; ++i) {
+            if (c.quat[i] != pimax::readF32(record + 0x15 + i * 4)) ++controllerMismatches;
+        }
+        if (c.stickX != static_cast<int8_t>(record[0x37])) ++controllerMismatches;
+        if (c.stickY != static_cast<int8_t>(record[0x38])) ++controllerMismatches;
+        if (c.trigger != record[0x39]) ++controllerMismatches;
+        if (c.grip != record[0x3A]) ++controllerMismatches;
+        if (c.buttons != record[0x3B]) ++controllerMismatches;
+        if (c.touch != record[0x3C]) ++controllerMismatches;
+        if (c.battery != record[0x3D]) ++controllerMismatches;
+        check(controllerMismatches == 0,
+              "wire layout: controller view reads the documented offsets",
+              controllerMismatches, 0);
+
+        // A guard in dispatch() that disagrees with its struct is an out-of-bounds read waiting
+        // for a short report, so the sizes are pinned to the literals they replaced.
+        const bool sizesMatch = sizeof(pimax::layouts::Stream31) == 0x91 &&
+                                sizeof(pimax::layouts::Controller72) == 0x48 &&
+                                sizeof(pimax::layouts::SecondStream3) == 0x25 &&
+                                sizeof(pimax::layouts::Status19) == 5 &&
+                                sizeof(pimax::layouts::Ipd1B) == 5 &&
+                                sizeof(pimax::layouts::Announce06) == 0x40 &&
+                                sizeof(pimax::layouts::ReplyHeader) == 9 &&
+                                sizeof(pimax::layouts::RequestHeader) == 9 &&
+                                sizeof(pimax::layouts::Property0C) == 9 &&
+                                sizeof(pimax::layouts::TextHeader) == 5;
+        check(sizesMatch, "wire layout: every view is the size its size guard uses",
+              sizesMatch ? 0 : 1, 0);
     }
 
     // A dashboard setting has to survive exactly the path a restart takes: written to the user config, then
@@ -1534,10 +1625,10 @@ int cmdEdidFix(const std::vector<std::string> &args) {
 }
 
 
-// Watches the nose-cavity proximity sensor. The sensor is one active-low byte
-// (0x89) in every telemetry report; this prints only transitions, so a
-// cover/uncover run is easy to read.
-int cmdWear(double seconds, int offset, bool invert, int debounceMs) {
+// Watches the headset's on-head byte (0x6e), the same one the driver latches on. It prints only
+// debounced transitions, so a wear/remove run is easy to read. It used to watch 0x89, which is the
+// headset's Android screen state, not a sensor (docs/PROTOCOL.md).
+int cmdWear(double seconds, int debounceMs) {
     pimax::DirectXR2 xr;
     if (!openHeadset(xr)) {
         return 1;
@@ -1549,17 +1640,17 @@ int cmdWear(double seconds, int offset, bool invert, int debounceMs) {
     int pending = -1;
     int state = -1;
     double pendingSince = 0.0;
-    std::printf("watching proximity byte 0x%02x for %.0f s (Ctrl-C to stop)\n", offset, seconds);
+    std::printf("watching on-head byte 0x6e for %.0f s (Ctrl-C to stop)\n", seconds);
     while (!g_stop.load() && hostSeconds() - start < seconds) {
         uint8_t raw = 0;
         uint64_t seq = 0;
-        if (!xr.latestPresence(raw, &seq) || seq == lastSeq) {
+        if (!xr.latestOnHead(raw, &seq) || seq == lastSeq) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
         }
         lastSeq = seq;
-        const bool blocked = (raw & 1u) == 0;
-        const int next = (invert ? blocked : !blocked) ? 1 : 0;
+        // 0x6e is 1 while the headset is worn; no inversion, no second sensor to combine.
+        const int next = raw != 0 ? 1 : 0;
         const double now = hostSeconds();
         if (next != pending) {
             pending = next;
@@ -2220,7 +2311,7 @@ int main(int argc, char **argv) {
         return cmdScreen(args.empty() ? "" : args[0]);
     }
     if (command == "wear") {
-        return cmdWear(args.empty() ? 30.0 : pimax::parseDouble(args[0]), 0x89, true, 250);
+        return cmdWear(args.empty() ? 30.0 : pimax::parseDouble(args[0]), 250);
     }
     if (command == "wear-lock") {
         // Holds the wear latch for N seconds by keeping a lease connection open. There is no "clear": the

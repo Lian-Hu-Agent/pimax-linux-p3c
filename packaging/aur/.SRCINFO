@@ -1,6 +1,6 @@
 pkgbase = pimax-linux
 	pkgdesc = SteamVR driver for the Pimax Crystal: display, 6DoF SLAM, controllers, eye tracking, audio
-	pkgver = 0.2.2
+	pkgver = 0.2.3
 	pkgrel = 1
 	url = https://github.com/NeoAcheron/pimax-linux
 	install = pimax-linux.install

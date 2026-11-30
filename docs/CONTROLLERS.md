@@ -11,25 +11,43 @@ declares one 1024-byte input report. The PC's job is only to decode and publish.
 
 ## Report layout (`0x72` / `0x73`)
 
-The type byte selects the hand in its low bit: `0x72`/`0x52` = left, `0x73`/`0x53` = right. Bit `0x20`
-toggles for reasons unknown; mask with `0xDF` before comparing. The low nibble is *not* enough —
-`0x72 & 0x0F == 2` — and matching on the nibble silently drops the left hand.
+The type byte is assembled by the producer (`uploadControlerData()` in `libVrWiredMode.so`) as
+`0x40 | (hand ? 1 : 0) | mode << 4`:
 
-| offset | meaning |
-|---|---|
-| 1 | u64 device timestamp, ns |
-| 5 | u32 = **1172** — declared payload length; the report only carries 1024 |
-| 9 | 3 × f32 — position, metres, in the headset's SLAM map |
-| 21 | 4 × f32 — quaternion, the IMU's attitude |
-| 37..0x36 | raw IMU: accelerometer in Q15 (1 g = 32768) and angles that wrap like i16 |
-| 0x37 | **joystick X**, signed 8-bit, 0 = centre, + = right |
-| 0x38 | **joystick Y**, signed 8-bit, 0 = centre, + = up |
-| 0x39 | trigger travel, analog |
-| 0x3A | grip travel, analog |
-| 0x3B | buttons: `0x01` A/X, `0x02` B/Y, `0x04` menu, `0x08` stick click, `0x40` Pimax "pi" |
-| 0x3C | touch: `0x01` A/X, `0x02` B/Y, `0x08` joystick, `0x10` trigger, `0x20` grip, `0x40` pi |
-| 0x3D | battery, percent |
-| 0x3E, 0x3F | grip force, 16-bit little-endian (see below) |
+- bit 0: **0 = left, 1 = right**;
+- the `0x10`/`0x30` part is **pose mode** — both values appear when the controller state carries a
+  pose, and `0` when it does not (`0x42`/`0x43` for a hand with no pose). That is the "`0x20`
+  toggles for reasons unknown" this document used to record: it is one bit of a two-bit mode field.
+  Mask with `0xDF` before comparing, as the driver does.
+- The low nibble is *not* enough — `0x72 & 0x0F == 2` — and matching on the nibble silently drops
+  the left hand.
+
+| offset | type | meaning |
+|---|---|---|
+| 0x00 | u8 | type, as above |
+| 0x01 | u64 | device timestamp, ns. The dword at `0x05` is its **high half** — an earlier note read a constant `1172` there, which no captured report contains |
+| 0x09 | 3 × f32 | position, metres, in the headset's SLAM map |
+| 0x15 | 4 × f32 | quaternion x, y, z, w — the IMU's attitude |
+| 0x25 | 3 × f16 | a vector, from the qvr controller state at `+0x90` (`layouts::f16ToF32` in `src/transport/Layouts.h` decodes them) |
+| 0x2B | 3 × f16 | a vector, from `+0x28` |
+| 0x31 | 3 × f16 | a vector, from `+0x1c` |
+| 0x37 | i8 | **joystick X**, 0 = centre, + = right |
+| 0x38 | i8 | **joystick Y**, 0 = centre, + = up |
+| 0x39 | u8 | trigger travel, analog (0..255) |
+| 0x3A | u8 | grip travel, analog (0..255) |
+| 0x3B | u8 | buttons: `0x01` A/X, `0x02` B/Y, `0x04` menu, `0x08` stick click, `0x40` Pimax "pi" |
+| 0x3C | u8 | touch: `0x01` A/X, `0x02` B/Y, `0x08` joystick, `0x10` trigger, `0x20` grip, `0x40` pi |
+| 0x3D | u8 | battery, percent |
+| 0x3E | i32 | **grip force** — the measured squeeze in the low 16 bits (full scale ~32768), upper half 0 in every capture. See "Grip force" |
+| 0x42 | 3 × f16 | a fourth vector, from the qvr controller state at `+0xc0` |
+| 0x48 | — | last byte the producer writes; the rest of the 1024-byte report is unused |
+
+**The three vectors at `0x25`/`0x2B`/`0x31` are IEEE 754 binary16, not integers.** The old "raw IMU:
+accelerometer in Q15, angles that wrap like i16" came from reading those half-float bit patterns as
+`int16`; the producer converts each with a `float -> half` routine. The sibling 59-byte uploader
+(`UploadHmdData`, used in another mode) names its three half-vectors *velocity*, *acceleration* and
+*angleVelocity* in the same order, which is the best available reading — but no capture of a
+controller moving through known motion has been taken, so the order is not yet proved.
 
 Every bit above was established by measurement: hold one control at a time and diff the payload against
 a hands-off baseline. Moving a whole payload dump at 10 Hz to `/tmp/pimax-ctrl-full.txt` while

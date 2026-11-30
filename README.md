@@ -4,7 +4,7 @@ A native Linux OpenVR driver for Pimax Crystal headsets. It speaks the headset's
 directly — the DirectXR2 HID channel and the DisplayPort panel — with no Pimax Play, no PVR runtime, no
 Wine and no Windows.
 
-**Status: beta, version 0.2.1.** One developer, one Crystal OG, exercised continuously on hardware.
+**Status: beta, version 0.2.3.** One developer, one Crystal OG, exercised continuously on hardware.
 Display, 6DoF, controllers and eye tracking all work; the list below is honest about what does not.
 
 ## Licence and disclaimer

@@ -8,7 +8,7 @@
 # licence, and the author asks to be contacted before commercial distribution - a separate commercial
 # licence is available if you need written consent.
 cmake_minimum_required(VERSION 3.16)
-project(pimax_linux VERSION 0.2.2 LANGUAGES CXX)
+project(pimax_linux VERSION 0.2.3 LANGUAGES CXX)
 
 # One version source: the manifest and both apps read this.
 add_compile_definitions(PIMAX_VERSION="${PROJECT_VERSION}")

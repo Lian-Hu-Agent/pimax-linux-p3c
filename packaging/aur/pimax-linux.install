@@ -33,9 +33,15 @@ post_upgrade() {
 
 pre_remove() {
     cat <<'EOF'
-pimax-linux: the driver directory and the overlay are still linked into your SteamVR installation.
-  Before removing the package, or afterwards to clean up:
+pimax-linux: removing this package does not remove what `pimax-linux-steamvr` put into SteamVR, and
+  the helper goes with the package. The supported order is `--unlink` first:
 
       pimax-linux-steamvr --unlink
+      sudo pacman -R pimax-linux
+
+  If it is too late for that, the link and the overlay entry are stale and have to be removed by hand:
+
+      rm -f <SteamVR>/drivers/pimax
+      # and delete the .../app/pimax-control.vrmanifest entry from <Steam>/config/appconfig.json
 EOF
 }

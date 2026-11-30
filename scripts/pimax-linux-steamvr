@@ -5,9 +5,12 @@
 # overlay with it.
 #
 #   pimax-linux-steamvr              link the driver and register the overlay
-#   pimax-linux-steamvr --unlink     remove both again
 #   pimax-linux-steamvr --check      report whether the link and the registration are in place
+#   pimax-linux-steamvr --unlink     remove both again; run this BEFORE `pacman -R pimax-linux`
 #   pimax-linux-steamvr --dry-run    print what would be touched
+#   pimax-linux-steamvr --force      skip the "SteamVR is running" refusal
+#
+# `--help` prints the same thing without the rationale below; keep the two in step.
 #
 # Why a helper instead of doing it in the package: SteamVR lives in a per-user library
 # (~/.steam, ~/.local/share/Steam, or wherever Steam's libraryfolders.vdf says), it is not a system
@@ -30,6 +33,35 @@ app_manifest="$pkg_dir/app/pimax-control.vrmanifest"
 stale_home="${XDG_DATA_HOME:-$HOME/.local/share}/pimax"
 running_names="vrmonitor vrserver vrcompositor pimax-control"
 
+usage() {
+    cat <<'EOF'
+Link the packaged Pimax driver into a SteamVR installation and register the Pimax Control overlay.
+Run it as the user who runs SteamVR, from the installed package (/usr/bin/pimax-linux-steamvr).
+
+Usage: pimax-linux-steamvr [--check | --unlink] [--dry-run] [--force]
+
+  (no option)   link <SteamVR>/drivers/pimax -> /opt/pimax-linux/driver, register the overlay, and
+                remove any per-user copy that would shadow the packaged one
+  --check       report what is in place; exit status 1 if something still needs running
+  --unlink      remove the link, deregister the overlay and delete stale per-user copies
+  --dry-run     print what would be touched and change nothing
+  --force       skip the "SteamVR is running" refusal - the link is then replaced underneath
+                a live runtime, which is exactly what that check exists to prevent
+  -h, --help    this text
+
+Removing the package:
+
+      pimax-linux-steamvr --unlink
+      sudo pacman -R pimax-linux
+
+  --unlink has to come first: the helper is part of the package it is unlinking. If the package is
+  already gone, remove the link by hand and drop the manifest from Steam's appconfig.json:
+
+      rm -f <SteamVR>/drivers/pimax
+      # then delete the .../app/pimax-control.vrmanifest entry from <Steam>/config/appconfig.json
+EOF
+}
+
 unlink=0
 dry=0
 force=0
@@ -40,7 +72,7 @@ for arg in "$@"; do
         --dry-run) dry=1 ;;
         --force) force=1 ;;
         --check) check=1 ;;
-        -h|--help) sed -n '9,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) usage; exit 0 ;;
         *) echo "pimax-linux-steamvr: unknown option $arg" >&2; exit 2 ;;
     esac
 done

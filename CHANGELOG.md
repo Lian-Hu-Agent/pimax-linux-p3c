@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.2.3 — the telemetry record, named
+
+### Changed
+
+- **The report decode reads its fields from a declared layout instead of hand-written offsets.**
+  `src/transport/Layouts.h` is a packed view of every report the transport decodes - telemetry,
+  controllers, the `0x19` status reply, the IPD replies, the property and text frames - with a
+  `static_assert` on each offset taken from [PROTOCOL.md](docs/PROTOCOL.md) §4 and
+  [CONTROLLERS.md](docs/CONTROLLERS.md), and `dispatch()` reads named fields straight out of the read
+  buffer. The polymorphic fields are named for being polymorphic: `0x09` is `posOrGravity` and `0x25`
+  is `positionAgain`. Command frames use the same `RequestHeader`, and every 1 KiB request is a stack
+  array rather than a heap `vector`. No behaviour change.
+- **Every byte of the `0x31` telemetry record and of the controller record is now named.** The APK
+  installed on the headset (`/system/priv-app-pc/PimaxVrWiredMode/PimaxVrWiredMode.apk`, byte-identical
+  to the copy in `tmp/device`) was decompiled: `uploadHead()` fills the record field by field, and
+  `uploadControlerData()` fills the controller record. That names `0x84` volume, `0x7A` IPD,
+  `0x7C`/`0x7E` tracking state and warning flags, `0x80` pose quality, `0x88`/`0x8B` lens type,
+  `0x8F` restart request and `0x8A`'s third bit (double-tap), and corrects `0x25` (the same position
+  again, correlation 1.00000, not "a different triple"), the controller `0x25`/`0x2B`/`0x31` groups
+  (three IEEE half-float vectors, not Q15 integers) and `0x3E` (an i32 grip force). Volume, screen
+  state, battery and the wear flag were each checked against the running headset and its logcat.
+
+### Fixed
+
+- **The battery stopped updating as soon as the headset was worn.** Charge is one byte at `0x6D`; the
+  driver read four bytes from there, so the wear flag at `0x6E` turned 100 into 356, the sanity check
+  threw the sample away, and battery only ever arrived while the headset was off the head. Reading the
+  single byte fixes it. Found by decompiling the packer that fills the record (`uploadHead()` in
+  `libVrWiredMode.so`) and confirmed on the running headset, where the service logged
+  `hmdBatteryLevel = 100` while the byte read 100. `pimax-probe selftest` now fails if the two fields
+  are ever merged again.
+- **`0x89` is the headset's Android screen state, not the nose-cavity proximity sensor.** The wear
+  flag is `0x6E`, written by `notifyPsensorChange`; `0x89` is written by `notifyScreenState` and
+  changes when the screen turns off, which a live capture showed for a `KEYCODE_POWER` toggle. The
+  wear state machine was already on `0x6E` and is unchanged, but `pimax-probe wear` watched `0x89` and
+  therefore reported the screen rather than the wearer; it now watches `0x6E`.
+- **`pimax-linux-steamvr --help` printed the wrong lines.** It read a fixed range of the script's own
+  header, which started three options late and ended in prose: `--unlink` and the plain invocation
+  were missing and `--force` was undocumented. The usage text is now written out, states that
+  `--unlink` comes *before* removing the package (the helper it needs lives in it, and
+  `pimax-linux.install` said "or afterwards", which cannot work), and `--check` names what it needs.
+- **A controller-report field was documented as a payload length and is not one.** Both
+  [CONTROLLERS.md](docs/CONTROLLERS.md) and [PROTOCOL.md](docs/PROTOCOL.md) said the `u32` at offset 5
+  is "always 1172, the declared payload length". Across all 26 986 controller reports in a captured
+  session it is the high dword of the timestamp that starts at offset 1 - it reads 0, 555, 564 and
+  tracks uptime - and 1172 appears nowhere. The tables are corrected; the decoder already read it as
+  part of the `u64` timestamp, so no behaviour changed.
+
+### Internal
+
+- **`0x49`/`0x55`/`0x61` are angular acceleration, a scaled copy of it, and its derivative - as a
+  working label.** Measured on captured sessions, not read out of the code: `0x49` tracks
+  d(`0x3D`)/dt at correlation +0.80, `0x55` is 30.8 x `0x49` at R² 0.985, and `0x61` is the
+  derivative of `0x55`. Position, world-anchored and fixed-body hypotheses were each ruled out first.
+  Pimax's own PC runtime was then checked for a consumer and has none - `PiPlayService.exe` is the
+  older 65-byte feature-report service and `pi_server.exe`'s HMD-data parser reads a different packet
+  - so the field keeps the useful name while [PROTOCOL.md](docs/PROTOCOL.md) §4 records that the name
+  is ours and that the 30.8 factor is still unexplained.
+
+Verified on hardware for this entry: `pimax-probe selftest` decodes a synthetic record through both the
+layout and `readLE` and compares field by field, decodes the half-float IPD and proves the battery and
+wear bytes independent; the decode was replayed over the captured sessions on this machine - 446 917
+reports, every field identical, every quaternion unit length. The battery, volume, screen-state and
+wear readings were each checked against the running headset's logcat, and `pimax-linux-steamvr`
+`--help`, `--check` and `--unlink --dry-run` were run.
+
 ## 0.2.2 — the Arch package
 
 ### Added

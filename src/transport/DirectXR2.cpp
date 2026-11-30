@@ -16,7 +16,9 @@
 
 #include "../common/Bytes.h"
 #include "../common/Log.h"
+#include "Layouts.h"
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <unistd.h>
@@ -132,16 +134,20 @@ bool DirectXR2::writeFrame(ReportType type, const std::string &data1,
     //   [type(1)][len1(1)][pad(3)][len2(u32 LE)][data1][data2]
     // Type 0x0C = setprop, 0x2C = get, 0x1C = ioctl, 0x05 = info.
     // The type byte is mandatory: without it the device sees the length as an
-    // invalid type and silently ignores the command.
-    std::vector<uint8_t> request(kReportSize, 0);
-    request[0] = static_cast<uint8_t>(type);
-    request[1] = static_cast<uint8_t>(data1.size());
-    writeLE<uint32_t>(request.data() + 5, static_cast<uint32_t>(data2.size()));
-    std::memcpy(request.data() + 9, data1.data(), data1.size());
-    std::memcpy(request.data() + 9 + data1.size(), data2.data(), data2.size());
+    // invalid type and silently ignores the command. The offsets live in
+    // Layouts.h with static_asserts; a stack array keeps the 1 KiB frame off the
+    // heap, and every command in this file builds one this way.
+    std::array<uint8_t, kReportSize> request{};
+    auto &header = layouts::wireView<layouts::RequestHeader>(request.data());
+    header.type = static_cast<uint8_t>(type);
+    header.len1 = static_cast<uint8_t>(data1.size());
+    header.len2 = static_cast<uint32_t>(data2.size());
+    constexpr size_t kPayload = layouts::RequestHeader::kPayloadOffset;
+    std::memcpy(request.data() + kPayload, data1.data(), data1.size());
+    std::memcpy(request.data() + kPayload + data1.size(), data2.data(), data2.size());
 
     std::lock_guard<std::mutex> lock(ioMutex_);
-    return hid_.writeReport(request);
+    return hid_.writeReport(request.data(), request.size());
 }
 
 bool DirectXR2::query(ReportType type, const std::string &data1,
@@ -178,30 +184,34 @@ bool DirectXR2::send(const std::string &data1, const std::string &data2) {
         data1.size() + data2.size() > kMaxPayload) {
         return false;
     }
-    std::vector<uint8_t> request(kReportSize, 0);
-    request[0] = static_cast<uint8_t>(ReportType::SetProperty);
-    request[1] = static_cast<uint8_t>(data1.size());
-    writeLE<uint32_t>(request.data() + 5, static_cast<uint32_t>(data2.size()));
-    std::memcpy(request.data() + 9, data1.data(), data1.size());
-    std::memcpy(request.data() + 9 + data1.size(), data2.data(), data2.size());
+    std::array<uint8_t, kReportSize> request{};
+    auto &header = layouts::wireView<layouts::RequestHeader>(request.data());
+    header.type = static_cast<uint8_t>(ReportType::SetProperty);
+    header.len1 = static_cast<uint8_t>(data1.size());
+    header.len2 = static_cast<uint32_t>(data2.size());
+    constexpr size_t kPayload = layouts::RequestHeader::kPayloadOffset;
+    std::memcpy(request.data() + kPayload, data1.data(), data1.size());
+    std::memcpy(request.data() + kPayload + data1.size(), data2.data(), data2.size());
     std::lock_guard<std::mutex> lock(ioMutex_);
-    return hid_.writeReport(request);
+    return hid_.writeReport(request.data(), request.size());
 }
 
 void DirectXR2::runHandshake(bool identifyOnly) {
     // ReadHmdInfo: the one request that is not a named query. It is a bare
     // 0x05 type with a single 0x06 length byte, matching DriverXR2's bring-up.
     {
-        std::vector<uint8_t> request(kReportSize, 0);
+        // Not RequestHeader: DriverXR2 sends this one with a single length byte of 6 and a
+        // zero byte after it, rather than the u32 second length every other command carries.
+        std::array<uint8_t, kReportSize> request{};
         request[0] = 0x05;
         request[1] = 0x06;
         request[2] = 0x00;
         std::lock_guard<std::mutex> lock(ioMutex_);
-        if (!hid_.writeReport(request)) {
+        if (!hid_.writeReport(request.data(), request.size())) {
             PMX_ERROR("xr2: failed to send HMD info request");
             return;
         }
-        std::vector<uint8_t> reply(kReportSize, 0);
+        std::array<uint8_t, kReportSize> reply{};
         const uint64_t deadline = nowMs() + 2000;
         while (nowMs() < deadline) {
             const int n = readReportWithTimeout(reply.data(), reply.size(), 50);
@@ -310,7 +320,7 @@ void DirectXR2::stop() {
 
 void DirectXR2::readLoop() {
     pimax::nameThread("pimax-hid");
-    std::vector<uint8_t> buffer(kReportSize, 0);
+    std::array<uint8_t, kReportSize> buffer{};
     // The device stops feeding the interrupt endpoint after a short while unless the node
     // is opened again: measured by watching report counters freeze while a second reader
     // opening hidraw revived the stream for both. Nothing reports an error, so this
@@ -424,33 +434,32 @@ void DirectXR2::dispatch(const uint8_t *data, size_t size) {
     }
     // 0x19: device status. Keep the first word and a sequence number; the exact
     // bit for the wearer sensor is being confirmed, so nothing is assumed here.
-    if (size >= 5 && data[0] == 0x19) {
-        uint32_t word = 0;
-        std::memcpy(&word, data + 1, sizeof(word));
-        latestStatus_.store(word);
+    if (data[0] == 0x19 && size >= sizeof(layouts::Status19)) {
+        const auto &status = layouts::wireView<layouts::Status19>(data);
+        latestStatus_.store(status.word);
         statusSequence_.fetch_add(1);
     }
     // 0x2C: reply to a get/ioctl command, same framing as the command itself:
     // [type][len1][pad3][len2 u32 LE][name][value]. Captured here because this is the only thread that reads the
     // device; a caller reading the fd directly raced the relay and lost roughly half of its answers.
     // 0x1C is the reply to an ioctl, 0x2C to a get; both carry the same name/value framing.
-    if ((data[0] == 0x1C || data[0] == 0x2C) && size >= 9) {
-        const uint32_t nameLen = data[1];
-        const uint32_t valueLen = static_cast<uint32_t>(data[5]) | (static_cast<uint32_t>(data[6]) << 8) |
-                                  (static_cast<uint32_t>(data[7]) << 16) |
-                                  (static_cast<uint32_t>(data[8]) << 24);
-        if (nameLen <= 400 && valueLen <= 700 && static_cast<size_t>(size) >= 9 + nameLen + valueLen) {
+    if ((data[0] == 0x1C || data[0] == 0x2C) && size >= sizeof(layouts::ReplyHeader)) {
+        const auto &reply = layouts::wireView<layouts::ReplyHeader>(data);
+        const uint32_t nameLen = reply.nameLen;
+        const uint32_t valueLen = reply.valueLen;
+        if (nameLen <= 400 && valueLen <= 700 &&
+            static_cast<size_t>(size) >= layouts::ReplyHeader::kPayloadOffset + nameLen + valueLen) {
             std::lock_guard<std::mutex> lock(replyMutex_);
-            replyName_.assign(reinterpret_cast<const char *>(data + 9), nameLen);
-            replyValue_.assign(reinterpret_cast<const char *>(data + 9 + nameLen), valueLen);
+            const char *payload = reinterpret_cast<const char *>(data) + layouts::ReplyHeader::kPayloadOffset;
+            replyName_.assign(payload, nameLen);
+            replyValue_.assign(payload + nameLen, valueLen);
             replySeq_.fetch_add(1);
         }
     }
 
     // 0x1B: IPD report. Same type byte back, float32 millimetres at offset 1.
-    if (size >= 5 && data[0] == 0x1B) {
-        float mm = 0.0f;
-        std::memcpy(&mm, data + 1, sizeof(mm));
+    if (data[0] == 0x1B && size >= sizeof(layouts::Ipd1B)) {
+        const float mm = layouts::wireView<layouts::Ipd1B>(data).millimetres;
         if (mm >= 20.0f && mm <= 100.0f) {
             latestIpd_.store(mm);
             ipdSequence_.fetch_add(1);
@@ -464,25 +473,26 @@ void DirectXR2::dispatch(const uint8_t *data, size_t size) {
         const uint8_t base = static_cast<uint8_t>(data[0] & 0xDF);
         const int hand = base == 0x53 ? 1 : (base == 0x52 ? 0 : -1);
         if (hand >= 0 && size >= 0x3E) {
+            const auto &report = layouts::wireView<layouts::Controller72>(data);
             std::lock_guard<std::mutex> statLock(controllerMutex_);
             ++controllerStats_.seen;
             ControllerSample c;
             c.type = data[0];
-            c.timestampNs = readU64(data + 0x01);
-            c.px = readF32(data + 0x09);
-            c.py = readF32(data + 0x0D);
-            c.pz = readF32(data + 0x11);
-            c.qx = readF32(data + 0x15);
-            c.qy = readF32(data + 0x19);
-            c.qz = readF32(data + 0x1D);
-            c.qw = readF32(data + 0x21);
-            c.stickX = static_cast<int8_t>(data[0x37]);
-            c.stickY = static_cast<int8_t>(data[0x38]);
-            c.buttons = data[0x3B];
-            c.flags = data[0x3C];
-            c.battery = data[0x3D];
-            c.trigger = data[0x39];
-            c.grip = data[0x3A];
+            c.timestampNs = report.timestampNs;
+            c.px = report.position[0];
+            c.py = report.position[1];
+            c.pz = report.position[2];
+            c.qx = report.quat[0];
+            c.qy = report.quat[1];
+            c.qz = report.quat[2];
+            c.qw = report.quat[3];
+            c.stickX = report.stickX;
+            c.stickY = report.stickY;
+            c.buttons = report.buttons;
+            c.flags = report.touch;
+            c.battery = report.battery;
+            c.trigger = report.trigger;
+            c.grip = report.grip;
             const float qnorm = c.qx * c.qx + c.qy * c.qy + c.qz * c.qz + c.qw * c.qw;
             const float pmag = std::sqrt(c.px * c.px + c.py * c.py + c.pz * c.pz);
             if (c.timestampNs == 0) {
@@ -501,35 +511,38 @@ void DirectXR2::dispatch(const uint8_t *data, size_t size) {
     }
     const uint8_t type = data[0] & 0x0F;
     if (type == 0x01) { // stream report, full type 0x31
-        if (size < 0x91) {
+        if (size < sizeof(layouts::Stream31)) {
             return;
         }
+        const auto &report = layouts::wireView<layouts::Stream31>(data);
         ImuSample sample;
-        sample.flags = data[0];
+        sample.flags = report.type;
         // Byte 0x89 of the telemetry report is the nose-cavity proximity
         // sensor. It was found by covering the sensor while the headset lay
         // still: it is the only byte in the record that moved, and it is
         // active-low.
-        presenceRaw_.store(data[0x89]);
-        onHeadRaw_.store(data[0x6e]);
+        presenceRaw_.store(report.screenState);
+        onHeadRaw_.store(report.proximity);
         onHeadSequence_.fetch_add(1);
-        buttonsRaw_.store(data[0x8a]);
+        buttonsRaw_.store(report.keys);
         buttonsSequence_.fetch_add(1);
         presenceSequence_.fetch_add(1);
-        sample.timestampNs = readU64(data + 0x72);
-        sample.qx = readF32(data + 0x15);
-        sample.qy = readF32(data + 0x19);
-        sample.qz = readF32(data + 0x1D);
-        sample.qw = readF32(data + 0x21);
-        sample.wx = readF32(data + 0x3D);
-        sample.wy = readF32(data + 0x41);
-        sample.wz = readF32(data + 0x45);
+        sample.timestampNs = report.timestampNs;
+        sample.qx = report.quat[0];
+        sample.qy = report.quat[1];
+        sample.qz = report.quat[2];
+        sample.qw = report.quat[3];
+        sample.wx = report.gyro[0];
+        sample.wy = report.gyro[1];
+        sample.wz = report.gyro[2];
         // The field the protocol documentation calls acceleration (0x31) is identically
-        // zero on this headset. The real accelerometer is the vector at 0x09, duplicated
-        // at 0x25, in units of g and in body axes (norm ~1.081 at rest). Feeding the
+        // zero on this headset - it is the device's own 6DoF velocity, and the device
+        // cannot run SLAM while VST streams. The vector at 0x09 is the real physical
+        // field, in units of g and in body axes (norm ~1.081 at rest). Feeding the
         // zeros to a visual-inertial estimator leaves it with no gravity, so it cannot
         // initialise and the state diverges - which is exactly what happened.
-        // 0x09 (duplicated at 0x25) is the GRAVITY DIRECTION in body axes, not an
+        //
+        // 0x09 is the GRAVITY DIRECTION in body axes while VST runs, not an
         // accelerometer. Three observations force that reading:
         //
         //   - its magnitude is about 1 and does not change with motion: a shake at
@@ -548,9 +561,9 @@ void DirectXR2::dispatch(const uint8_t *data, size_t size) {
         // accelerometer reading a stationary IMU would produce. It is left unnormalised
         // because its magnitude carries information: it reads about 0.2 while the
         // headset's gravity alignment is settling and about 1.03 once it has.
-        sample.gx = readF32(data + 0x09);
-        sample.gy = readF32(data + 0x0D);
-        sample.gz = readF32(data + 0x11);
+        sample.gx = report.posOrGravity[0];
+        sample.gy = report.posOrGravity[1];
+        sample.gz = report.posOrGravity[2];
         // Same bytes, other meaning: while SLAM runs this is the headset's map position.
         sample.mapX = sample.gx;
         sample.mapY = sample.gy;
@@ -561,17 +574,18 @@ void DirectXR2::dispatch(const uint8_t *data, size_t size) {
         // Battery percentage, little-endian u32 at 0x6D. Verified against the headset's
         // own Android battery service: 44, 51 and 47 across an hour of discharge, then
         // 97 immediately after a pack swap, matching dumpsys battery each time.
-        const uint32_t battery = static_cast<uint32_t>(data[0x6D]) |
-                                 (static_cast<uint32_t>(data[0x6E]) << 8) |
-                                 (static_cast<uint32_t>(data[0x6F]) << 16) |
-                                 (static_cast<uint32_t>(data[0x70]) << 24);
+        // One byte at 0x6D, and nothing to do with the wear flag next door at 0x6E. Reading the four
+        // bytes of a little-endian u32 from 0x6D folded the wear flag in as bits 8..15, so a worn
+        // sample decoded as 256 + percent and was rejected - battery only ever arrived off-head. The
+        // two are independent fields; `pimax-probe selftest` fails if they are ever merged again.
+        const uint8_t battery = report.batteryPercent;
         if (battery <= 100) {
             batteryPercent_.store(static_cast<int>(battery));
             batterySequence_.fetch_add(1);
         }
-        sample.px = readF32(data + 0x31);
-        sample.py = readF32(data + 0x35);
-        sample.pz = readF32(data + 0x39);
+        sample.px = report.velocity[0];
+        sample.py = report.velocity[1];
+        sample.pz = report.velocity[2];
         if (sample.timestampNs == 0) {
             return;
         }
@@ -595,14 +609,15 @@ void DirectXR2::dispatch(const uint8_t *data, size_t size) {
         return;
     }
     if (type == 0x03) { // second motion stream (0x43/0x53)
-        if (size < 0x25) {
+        if (size < sizeof(layouts::SecondStream3)) {
             return;
         }
+        const auto &report = layouts::wireView<layouts::SecondStream3>(data);
         RawMotionSample sample;
-        sample.type = data[0];
-        sample.timestampNs = readU64(data + 0x01);
+        sample.type = report.type;
+        sample.timestampNs = report.timestampNs;
         for (int i = 0; i < 7; ++i) {
-            sample.values[i] = readF32(data + 0x09 + i * 4);
+            sample.values[i] = report.values[i];
         }
         if (sample.timestampNs == 0) {
             return;
@@ -613,14 +628,15 @@ void DirectXR2::dispatch(const uint8_t *data, size_t size) {
         return;
     }
     if (type == 0x06) { // controller announcement
-        if (size < 0x40) {
+        if (size < sizeof(layouts::Announce06)) {
             return;
         }
+        const auto &report = layouts::wireView<layouts::Announce06>(data);
         ControllerAnnouncement announce;
-        announce.index = data[2];
-        announce.modelName = cString(data + 3, 6);
-        announce.serialNumber = cString(data + 9, 20);
-        announce.productName = cString(data + 0x1D, 20);
+        announce.index = report.index;
+        announce.modelName = cString(data + layouts::Announce06::kModelOffset, sizeof(report.model));
+        announce.serialNumber = cString(data + layouts::Announce06::kSerialOffset, sizeof(report.serial));
+        announce.productName = cString(data + layouts::Announce06::kProductOffset, sizeof(report.product));
         // The device repeats this announcement every few seconds. Logging each one wrote fifty lines an hour
         // that said nothing new and buried the ones that did; the values and their order identify it.
         const std::string key = announce.modelName + "\x1f" + announce.serialNumber + "\x1f" +
@@ -638,13 +654,18 @@ void DirectXR2::dispatch(const uint8_t *data, size_t size) {
         return;
     }
     if (type == 0x0C) { // property push / reply
-        if (size >= 9) {
-            const uint32_t nameLen = readU32(data + 1);
-            const uint32_t valueLen = readU32(data + 5);
-            if (nameLen <= 400 && valueLen <= 700 && size >= 9 + nameLen + valueLen) {
+        // Note the u32 name length at 0x01: the firmware frames a 0x0C with four bytes here, not
+        // the single byte a 0x1C command carries. Property0C exists so that difference is a field
+        // name rather than something to re-derive from a capture next time.
+        if (size >= sizeof(layouts::Property0C)) {
+            const auto &reply = layouts::wireView<layouts::Property0C>(data);
+            const uint32_t nameLen = reply.nameLen;
+            const uint32_t valueLen = reply.valueLen;
+            constexpr size_t kPayload = layouts::Property0C::kPayloadOffset;
+            if (nameLen <= 400 && valueLen <= 700 && size >= kPayload + nameLen + valueLen) {
                 PMX_DEBUG("xr2: property '%s' = '%.*s'",
-                          cString(data + 9, nameLen).c_str(), static_cast<int>(valueLen),
-                          reinterpret_cast<const char *>(data + 9 + nameLen));
+                          cString(data + kPayload, nameLen).c_str(), static_cast<int>(valueLen),
+                          reinterpret_cast<const char *>(data + kPayload + nameLen));
                 return;
             }
         }
@@ -755,7 +776,7 @@ bool DirectXR2::sendControllerHaptic(int index, float amplitude, uint32_t effect
     // Layout taken from the headset's own handler, which reads the device id at payload[1], an IEEE
     // float amplitude at [2..5] and an int32 effect time in milliseconds at [6..9]. The float matters:
     // sending an integer where it expects a float produces a denormal near zero, which is silent.
-    std::vector<uint8_t> frame(1024, 0);
+    std::array<uint8_t, kReportSize> frame{};
     frame[0] = 0x1D;
     frame[1] = static_cast<uint8_t>(index & 0x01);
     std::memcpy(frame.data() + 2, &amplitude, sizeof amplitude);
@@ -811,11 +832,11 @@ bool DirectXR2::rawPacket(ReportType type, const std::vector<uint8_t> &payload) 
     if (!hid_.isOpen() || payload.size() > kMaxPayload) {
         return false;
     }
-    std::vector<uint8_t> request(kReportSize, 0);
+    std::array<uint8_t, kReportSize> request{};
     request[0] = static_cast<uint8_t>(type);
     std::memcpy(request.data() + 1, payload.data(), payload.size());
     std::lock_guard<std::mutex> lock(ioMutex_);
-    return hid_.writeReport(request);
+    return hid_.writeReport(request.data(), request.size());
 }
 
 bool DirectXR2::rawIoctl(const std::string &command, const std::string &argument) {
@@ -833,12 +854,13 @@ bool DirectXR2::sendTextCommand(const std::string &text) {
     if (!hid_.isOpen() || text.size() > kMaxData1) {
         return false;
     }
-    std::vector<uint8_t> request(kReportSize, 0);
-    request[0] = 0x0E;
-    request[1] = static_cast<uint8_t>(text.size());
-    std::memcpy(request.data() + 5, text.data(), text.size());
+    std::array<uint8_t, kReportSize> request{};
+    auto &header = layouts::wireView<layouts::TextHeader>(request.data());
+    header.type = 0x0E;
+    header.len = static_cast<uint8_t>(text.size());
+    std::memcpy(request.data() + layouts::TextHeader::kPayloadOffset, text.data(), text.size());
     std::lock_guard<std::mutex> lock(ioMutex_);
-    return hid_.writeReport(request);
+    return hid_.writeReport(request.data(), request.size());
 }
 
 bool DirectXR2::setVstEnabled(bool enabled) {
@@ -867,7 +889,7 @@ bool DirectXR2::latestButtons(uint8_t &value, uint64_t *sequence) const {
     return seq != 0;
 }
 
-bool DirectXR2::latestPresence(uint8_t &value, uint64_t *sequence) const {
+bool DirectXR2::latestScreenState(uint8_t &value, uint64_t *sequence) const {
     const uint64_t seq = presenceSequence_.load();
     if (seq == 0) {
         return false;
@@ -894,14 +916,14 @@ bool DirectXR2::readIpd(float &ipdMm, int timeoutMs) {
     // Bare 0x1B report: type byte only, zero filled. See DirectXR2.h. The reply
     // is picked up by the read thread (dispatch), not here: reading directly
     // would race with it and lose the packet.
-    std::vector<uint8_t> request(kReportSize, 0);
+    std::array<uint8_t, kReportSize> request{};
     request[0] = 0x1B;
 
     std::lock_guard<std::mutex> exchange(requestMutex_);
     const uint64_t before = ipdSequence_.load();
     {
         std::lock_guard<std::mutex> lock(ioMutex_);
-        if (!hid_.writeReport(request)) {
+        if (!hid_.writeReport(request.data(), request.size())) {
             return false;
         }
     }
@@ -926,11 +948,11 @@ bool DirectXR2::sendPairCommand(PairCmd cmd) {
     if (!hid_.isOpen()) {
         return false;
     }
-    std::vector<uint8_t> request(kReportSize, 0);
+    std::array<uint8_t, kReportSize> request{};
     request[0] = 0xEA;
     writeLE<uint32_t>(request.data() + 1, static_cast<uint32_t>(cmd));
     std::lock_guard<std::mutex> lock(ioMutex_);
-    const bool ok = hid_.writeReport(request);
+    const bool ok = hid_.writeReport(request.data(), request.size());
     PMX_INFO("pairing: sent 0xEA arg=%u (%s)", static_cast<unsigned>(cmd), ok ? "ok" : "FAILED");
     return ok;
 }
@@ -949,33 +971,33 @@ bool DirectXR2::writeIpd(float ipdMm) {
                  static_cast<double>(kIpdMinMm), static_cast<double>(kIpdMaxMm));
         return false;
     }
-    std::vector<uint8_t> request(kReportSize, 0);
+    std::array<uint8_t, kReportSize> request{};
     request[0] = 0x2B;
     std::memcpy(request.data() + 1, &ipdMm, sizeof(ipdMm));
     std::lock_guard<std::mutex> lock(ioMutex_);
-    return hid_.writeReport(request);
+    return hid_.writeReport(request.data(), request.size());
 }
 
 bool DirectXR2::writeIpdFloat(float mm) {
     if (!hid_.isOpen()) {
         return false;
     }
-    std::vector<uint8_t> request(kReportSize, 0);
+    std::array<uint8_t, kReportSize> request{};
     request[0] = 0x2B;
     std::memcpy(request.data() + 1, &mm, sizeof(mm));
     std::lock_guard<std::mutex> lock(ioMutex_);
-    return hid_.writeReport(request);
+    return hid_.writeReport(request.data(), request.size());
 }
 
 bool DirectXR2::writeIpdRaw(int32_t value) {
     if (!hid_.isOpen()) {
         return false;
     }
-    std::vector<uint8_t> request(kReportSize, 0);
+    std::array<uint8_t, kReportSize> request{};
     request[0] = 0x2B;
     std::memcpy(request.data() + 1, &value, sizeof(value));
     std::lock_guard<std::mutex> lock(ioMutex_);
-    return hid_.writeReport(request);
+    return hid_.writeReport(request.data(), request.size());
 }
 
 } // namespace pimax

@@ -59,6 +59,28 @@ split the stream and both lose data. Ownership is exclusive and implicit — who
 The eye tracker is a separate USB device on a separate node, so it is unaffected; it only enumerates once
 the driver asks the headset to expose it (`setTobiiEyeDeviceEnable 1`).
 
+### Reading the wire: one layout declaration, not offsets at the use site
+
+`src/transport/Layouts.h` holds a packed view of every report the transport decodes (`Stream31`,
+`Controller72`, `SecondStream3`, `Status19`, `Ipd1B`, `Announce06`, `ReplyHeader`, `Property0C`,
+`RequestHeader`, `TextHeader`) with a `static_assert` on each documented offset. `dispatch()` casts the
+read thread's buffer once with `layouts::wireView<T>()` and reads named fields; nothing is copied out of
+the packet, and the guards (`size >= sizeof(layouts::Stream31)`) cannot drift from the struct they guard.
+The document stays the authority: `pimax-probe selftest` decodes a synthetic record through both the
+layout and `readLE`, and the two must agree field by field.
+
+Each field is named for what the producer puts there, not for what the bytes looked like: `0x6D` is one
+byte of battery, `0x6E` the wear flag, `0x89` the headset's Android screen state, and `Controller72`'s
+timestamp owns the dword at `0x05` (an earlier note called that a 1172-byte declared length; 26 986
+captured reports disagree). The offsets and names come from decompiling the APK that is installed on
+the headset — `uploadHead()` and `uploadControlerData()` in `libVrWiredMode.so`, the same SHA-256 as
+the copy in `tmp/device` — and each one that was touched on hardware says so where it is defined.
+See [PROTOCOL.md](PROTOCOL.md) and [CONTROLLERS.md](CONTROLLERS.md).
+
+Reads are unaligned, which is why the views carry `[[gnu::may_alias]]` and the header refuses to compile
+on a big-endian host. `src/common/Bytes.h` still provides `readLE`/`readF32` for anything that is not a
+view — the layout header's own tests, and callers that genuinely want a value copied out.
+
 ### The eye tracker is a shared device layer
 
 `src/eyetrack/TobiiLink.{h,cpp}` owns the Tobii tracker (2104:0220): frame and TLV building, the session
