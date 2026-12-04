@@ -193,6 +193,24 @@ else()
   message(STATUS "Pimax Control: Qt ${Qt6Gui_VERSION}, librsvg ${RSVG_VERSION}")
 endif()
 
+# ---------------------------------------------------------------------------------------------
+# P3C protocol layer: the 65-byte HID family used by Crystal Light, Crystal Super and K10/K11.
+# Deliberately independent of the OG driver above and of OpenVR: p3c-probe links it, and the P3C
+# device classes will sit on top of it without pulling the 1024-byte transport in.
+# ---------------------------------------------------------------------------------------------
+add_library(p3c_core STATIC
+  src/p3c/HidRaw.cpp
+  src/p3c/Protocol.cpp
+  src/p3c/Status.cpp
+  src/p3c/Device.cpp
+)
+target_include_directories(p3c_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(p3c_core PUBLIC -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(p3c_core PUBLIC Threads::Threads)
+
+add_executable(p3c-probe tools/p3c_probe.cpp)
+target_link_libraries(p3c-probe PRIVATE p3c_core)
+
 # Assemble a drop-in SteamVR driver directory in build/pimax.
 set(DRIVER_DIST "${CMAKE_BINARY_DIR}/pimax")
 set(dist_targets driver_pimax pimax-probe)

@@ -1,3 +1,12 @@
+# pimax-linux-p3c
+
+> **Fork note.** This is a fork of [NeoAcheron/pimax-linux](https://github.com/NeoAcheron/pimax-linux)
+> that adds support for the P3C family (Crystal Light, Crystal Super, Dream Air K10/K11), which
+> upstream explicitly leaves out of scope. The 65-byte protocol layer and `p3c-probe` are in place;
+> display, 6DoF and controllers are staged and not implemented yet. See [docs/P3C.md](docs/P3C.md)
+> for the protocol as measured on hardware and for what each remaining stage needs. Everything
+> below describes upstream's Crystal OG driver, which is unchanged.
+
 # pimax-linux
 
 A native Linux OpenVR driver for Pimax Crystal headsets. It speaks the headset's own USB protocols
