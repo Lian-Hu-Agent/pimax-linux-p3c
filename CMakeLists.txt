@@ -211,6 +211,12 @@ target_link_libraries(p3c_core PUBLIC Threads::Threads)
 add_executable(p3c-probe tools/p3c_probe.cpp)
 target_link_libraries(p3c-probe PRIVATE p3c_core)
 
+# Offline parser checks. Runs anywhere; p3c-probe is the on-hardware check.
+add_executable(p3c-selftest tests/p3c_selftest.cpp)
+target_link_libraries(p3c-selftest PRIVATE p3c_core)
+enable_testing()
+add_test(NAME p3c-selftest COMMAND p3c-selftest)
+
 # Assemble a drop-in SteamVR driver directory in build/pimax.
 set(DRIVER_DIST "${CMAKE_BINARY_DIR}/pimax")
 set(dist_targets driver_pimax pimax-probe)
